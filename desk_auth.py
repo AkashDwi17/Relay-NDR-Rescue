@@ -1,6 +1,6 @@
 """Server-side sessions for Relay. Accounts are provisioned from the host console."""
 
-import argparse
+import argparse, base64, json, sys
 from collections import defaultdict, deque
 import getpass, hashlib, os, re, secrets, sqlite3, threading, time
 from pathlib import Path
@@ -12,8 +12,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 router = APIRouter(prefix="/api/auth")
+# Hosted credentials live in Render's secret store. Keep the account snapshot
+# isolated from local accounts and discard sessions on process restart.
+snapshot = os.getenv("RELAY_ACCOUNTS_B64", "").strip() if __name__ != "__main__" else ""
 store = sqlite3.connect(
-    os.getenv("AUTH_DB") or str(Path(__file__).with_name("accounts.db")),
+    ":memory:" if snapshot else (os.getenv("AUTH_DB") or str(Path(__file__).with_name("accounts.db"))),
     check_same_thread=False,
     timeout=10,
 )
@@ -28,6 +31,50 @@ dummy = passwords.hash(secrets.token_hex(24))
 attempts = defaultdict(deque)
 cookie = "relay_session"
 roles = ("admin", "operations", "judge")
+
+
+def read_snapshot(value):
+    try:
+        rows = json.loads(base64.b64decode(value, validate=True))
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 3:
+            raise ValueError
+        emails, assigned = set(), set()
+        for row in rows:
+            if not isinstance(row, list) or len(row) != 3:
+                raise ValueError
+            email, phc, role = row
+            if (role not in roles or role in assigned or email in emails
+                or len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)
+                or not phc.startswith("$argon2id$")):
+                raise ValueError
+            passwords.check_needs_rehash(phc)
+            emails.add(email)
+            assigned.add(role)
+        return rows
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        raise ValueError("Invalid RELAY_ACCOUNTS_B64. Re-export the login snapshot.") from None
+
+
+if snapshot:
+    with store:
+        store.executemany("INSERT INTO accounts VALUES (?,?,?)", read_snapshot(snapshot))
+    print("Relay cloud login enabled for roles:", ", ".join(
+        r[0] for r in store.execute("SELECT role FROM accounts ORDER BY role")
+    ), flush=True)
+
+
+def export_snapshot():
+    if sys.stdout.isatty():
+        raise SystemExit("Use the export command with | Set-Clipboard. Keep the value private.")
+    rows = store.execute("SELECT email,password,role FROM accounts ORDER BY role").fetchall()
+    if not rows:
+        raise SystemExit("No local accounts. Create an account with desk_auth.py create judge first.")
+    if len({r[2] for r in rows}) != len(rows):
+        raise SystemExit("More than one account per role. Use a separate AUTH_DB for the pilot accounts.")
+    value = base64.b64encode(json.dumps(rows).encode()).decode()
+    read_snapshot(value)
+    print("Exported roles: " + ", ".join(r[2] for r in rows), file=sys.stderr)
+    print(value)
 
 
 def provision(email, role, password, reset=False):
@@ -179,4 +226,7 @@ def cli():
 
 
 if __name__ == "__main__":
-    cli()
+    if sys.argv[1:] == ["export"]:
+        export_snapshot()
+    else:
+        cli()
