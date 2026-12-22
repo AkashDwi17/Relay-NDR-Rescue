@@ -1,0 +1,45 @@
+{
+  "anchor": "2026-12-21",
+  "total": 300,
+  "correct": 300,
+  "accuracy": 1.0,
+  "by_action": {
+    "address_update": [
+      55,
+      55
+    ],
+    "reattempt": [
+      97,
+      97
+    ],
+    "no_reply": [
+      21,
+      21
+    ],
+    "rto": [
+      26,
+      26
+    ],
+    "opt_out": [
+      15,
+      15
+    ],
+    "close_politely": [
+      20,
+      20
+    ],
+    "prepaid": [
+      31,
+      31
+    ],
+    "redirect": [
+      18,
+      18
+    ],
+    "no_promise": [
+      17,
+      17
+    ]
+  },
+  "failures": []
+}

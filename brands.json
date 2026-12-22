@@ -1,0 +1,8 @@
+{
+  "Wakefit": {
+    "tone": "friendly",
+    "greeting": { "en": "Hello from Wakefit! ", "hinglish": "Namaste! " },
+    "languages": ["en", "hi", "hinglish", "ta"],
+    "allowed_actions": ["reattempt", "address_update", "prepaid", "rto"]
+  }
+}

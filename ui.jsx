@@ -1,0 +1,962 @@
+import React, { useState as state, useEffect as effect } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  Truck,
+  Send,
+  MessagesSquare,
+  CircleCheck,
+  Timer,
+  Headphones,
+  Search,
+  ExternalLink,
+  ArrowUpRight,
+  History,
+  PackageCheck,
+  CheckCheck,
+  UserRound,
+  Radio,
+} from "lucide-react";
+const ticket = location.hash.slice(1);
+const reasons = {
+  CUSTOMER_NOT_REACHABLE: "Unreachable",
+  CUSTOMER_REFUSED: "Refused",
+  ADDRESS_ISSUE: "Address issue",
+  COD_NOT_READY: "Cash unavailable",
+  FUTURE_DELIVERY_REQUESTED: "Later delivery",
+};
+const time = (t) =>
+  new Date(t * 1000).toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+async function api(path, text) {
+  const res = await fetch("/api/" + path, {
+    headers: {
+      "X-Relay": "desk",
+      "Content-Type": "application/json",
+    },
+    ...(text
+      ? {
+          method: "POST",
+          body: JSON.stringify(typeof text === "string" ? { text } : text),
+        }
+      : {}),
+  });
+  let data = await res.json();
+  if (!res.ok) throw Error(data.detail || "Request failed");
+  return data;
+}
+function Bubble({ c, customer }) {
+  const ref = React.useRef();
+  effect(() => {
+    ref.current.scrollTop = ref.current.scrollHeight;
+  }, [c.id, c.messages.length]);
+  return (
+    <div className="thread" ref={ref}>
+      {c.messages.map((m, i) => (
+        <div
+          key={i}
+          className={
+            "bubble " + ((m.role === "Customer") === customer ? "mine" : "")
+          }
+        >
+          <b>{m.role}</b>
+          {m.text}
+          <small>
+            {time(m.time)} <CheckCheck size={13} />
+          </small>
+        </div>
+      ))}
+    </div>
+  );
+}
+sessionStorage.removeItem("desk");
+const roles = { admin: "Admin", operations: "Operations", judge: "Judge" };
+const hints = {
+  admin: "Monitor recovery, brand policies and failed TMS updates.",
+  operations:
+    "Work the shipment queue, reply to customers and verify deliveries.",
+  judge: "Try the agent with fictional shipments. No real orders will change.",
+};
+function Rate({ value, total }) {
+  return total ? ((100 * value) / total).toFixed(2) + "%" : "—";
+}
+function Admin({ data, open }) {
+  const o = data.overview,
+    total = data.rows.length;
+  const group = Object.entries(o.reasons).sort((a, b) => b[1] - a[1]);
+  const exceptions = data.rows.filter((r) =>
+    ["Review", "Syncing"].includes(r.state),
+  );
+  const brands = Object.create(null);
+  data.rows.forEach((r) => {
+    let b = (brands[r.brand] ??= { n: 0, done: 0, human: 0 });
+    b.n++;
+    if (r.state === "Resolved") b.done++;
+    if (r.state === "Human") b.human++;
+  });
+  return (
+    <div className="overview">
+      <div className="board">
+        <h3>Failure reasons</h3>
+        {group.map(([key, n]) => (
+          <div key={key} className="meter">
+            <div>
+              {reasons[key] || key}
+              <b>{n}</b>
+            </div>
+            <progress max={total} value={n} />
+          </div>
+        ))}
+        {!group.length && <p>Waiting for the first NDR.</p>}
+      </div>
+      <div className="board">
+        <h3>Rollout targets</h3>
+        <div className="stat">
+          Verified reattempt success
+          <b>
+            <Rate value={o.successful} total={o.completed} />
+          </b>
+        </div>
+        <p>
+          {o.successful} delivered of {o.completed} verified retries · target
+          above 70%
+        </p>
+        <div className="stat">
+          Cost per rescue<b>{data.cost == null ? "—" : "₹" + data.cost}</b>
+        </div>
+        <p>Target ₹10 or less. Requires spend and verified deliveries.</p>
+        <div className="stat">
+          Confirmed returns<b>{o.actions.rto || 0}</b>
+        </div>
+        <p>
+          Final RTO rate needs courier data across the full shipment cohort.
+          Target below 24%.
+        </p>
+      </div>
+      <div className="board">
+        <h3>TMS health</h3>
+        <div className="stat">
+          {o.tms}
+          <b>{o.feed.status}</b>
+        </div>
+        <p>
+          {o.feed.pages} pages in latest poll · {exceptions.length} unverified
+          writes
+        </p>
+        <div className="stat">
+          Voice fallback<b>{o.voice_mode}</b>
+        </div>
+        {Object.entries(o.voice_counts || {}).map(([label, n]) => (
+          <p key={label}>
+            Voice · {label} · {n}
+          </p>
+        ))}
+        <div className="stat">
+          Human handoffs<b>{o.states.Human || 0}</b>
+        </div>
+        <div className="stat">
+          Customer replies by case<b>{o.replied}</b>
+        </div>
+        <button onClick={() => open("Review")}>
+          Review failed updates <ArrowUpRight size={16} />
+        </button>
+      </div>
+      <div className="board wide">
+        <h3>
+          Brand performance <em>{o.brands} brands</em>
+        </h3>
+        <div className="tabscroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Brand</th>
+                <th>NDRs</th>
+                <th>Resolved</th>
+                <th>Human</th>
+                <th>Resolution rate</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(brands)
+                .sort((a, b) => b[1].n - a[1].n)
+                .map(([k, b]) => (
+                  <tr key={k}>
+                    <td>{k}</td>
+                    <td>{b.n}</td>
+                    <td>{b.done}</td>
+                    <td>{b.human}</td>
+                    <td>
+                      <Rate value={b.done} total={b.n} />
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div className="board">
+        <h3>Brand policies</h3>
+        {Object.entries(o.brands_config).map(([name, policy]) => (
+          <div className="policy" key={name}>
+            <b>{name}</b>
+            <p>{policy.languages.join(" · ")}</p>
+            <p>
+              {policy.allowed_actions
+                .map((a) => a.replace("_", " "))
+                .join(", ")}
+            </p>
+          </div>
+        ))}
+        <p>
+          Other brands use the default four languages and all supported recovery
+          actions.
+        </p>
+      </div>
+    </div>
+  );
+}
+const scenarios = [
+  ["CUSTOMER_NOT_REACHABLE", "hi", "कल सुबह आना", "हाँ"],
+  [
+    "ADDRESS_ISSUE",
+    "en",
+    "Flat 302, Park Road, near SBI ATM, 999999",
+    "560038",
+    "Yes",
+  ],
+  ["COD_NOT_READY", "ta", "ஆன்லைனில் செலுத்தலாமா?", "ஆம்"],
+  ["CUSTOMER_REFUSED", "hi", "अब नहीं चाहिए, वापस ले जाइए।", "हाँ"],
+  [
+    "FUTURE_DELIVERY_REQUESTED",
+    "en",
+    "Sunday morning",
+    "Tomorrow afternoon",
+    "Yes",
+  ],
+  ["CUSTOMER_NOT_REACHABLE", "en", "STOP"],
+  ["COD_NOT_READY", "en", "Give me a discount"],
+  ["CUSTOMER_REFUSED", "en", "You are useless idiots"],
+  ["CUSTOMER_NOT_REACHABLE", "hi"],
+];
+const names = [
+  "Reschedule",
+  "Correct address",
+  "Switch to prepaid",
+  "Confirm return",
+  "Reject Sunday",
+  "Opt out",
+  "No discounts",
+  "Close abuse",
+  "No reply · voice",
+];
+function Judge() {
+  const [index, pick] = state(0),
+    [lang, change] = state("hi"),
+    [turns, save] = state([]),
+    [session, set] = state(null),
+    [text, type] = state(""),
+    [error, warn] = state(""),
+    [busy, wait] = state(false);
+  const seq = React.useRef(0);
+  async function play(n, l, items) {
+    const i = ++seq.current;
+    wait(true);
+    warn("");
+    try {
+      const r = await api("judge/replay", {
+        reason: scenarios[n][0],
+        language: l,
+        silence: n === 8,
+        turns: items,
+      });
+      if (i === seq.current) {
+        set(r);
+        save(items);
+        type("");
+      }
+    } catch (e) {
+      if (i === seq.current) warn(e.message);
+    } finally {
+      if (i === seq.current) wait(false);
+    }
+  }
+  function reset(n, l) {
+    pick(n);
+    change(l);
+    set(null);
+    save([]);
+    play(n, l, []);
+  }
+  effect(() => {
+    play(0, "hi", []);
+  }, []);
+  const next = scenarios[index][2 + turns.length];
+  const active = session?.state === "Waiting" && turns.length < 12;
+  return (
+    <div className="panes lab">
+      <aside>
+        <h3>Test scenarios</h3>
+        <div className="list">
+          {names.map((name, i) => (
+            <button
+              key={i}
+              className={index === i ? "active" : ""}
+              onClick={() => reset(i, scenarios[i][1])}
+            >
+              <span>
+                {name}
+                <small>{reasons[scenarios[i][0]]}</small>
+              </span>
+              <em>{scenarios[i][1].toUpperCase()}</em>
+            </button>
+          ))}
+        </div>
+      </aside>
+      <div className="conversation">
+        <h3>
+          Customer view
+          <select
+            aria-label="Language"
+            value={lang}
+            onChange={(e) => reset(index, e.target.value)}
+          >
+            {["en", "hinglish", "hi", "ta"].map((l) => (
+              <option key={l}>{l}</option>
+            ))}
+          </select>
+          <button onClick={() => reset(index, lang)}>Reset</button>
+        </h3>
+        {session && <Bubble c={session} customer={true} />}
+        {error && <div role="alert">{error}</div>}
+        {active && next && (
+          <button
+            className="suggest"
+            disabled={busy}
+            onClick={() => play(index, lang, [...turns, next])}
+          >
+            Try “{next}”
+          </button>
+        )}
+        {active ? (
+          <form
+            className="compose"
+            onSubmit={(e) => {
+              e.preventDefault();
+              play(index, lang, [...turns, text]);
+            }}
+          >
+            <input
+              maxLength={400}
+              value={text}
+              onChange={(e) => type(e.target.value)}
+              placeholder="Type a fictional reply"
+            />
+            <button aria-label="Send" disabled={busy || !text.trim()}>
+              <Send size={18} />
+            </button>
+          </form>
+        ) : (
+          <p>{busy ? "Opening…" : "Reset to try another reply."}</p>
+        )}
+      </div>
+      <aside className="timeline">
+        <h3>Simulated outcome</h3>
+        <div className="list">
+          {session?.voice_preview && (
+            <div className="result">
+              <strong>Voice preview · {session.voice_preview[0]}</strong>
+              <p>{session.voice_preview[2]}</p>
+              {window.speechSynthesis && (
+                <button
+                  onClick={() => {
+                    const speech = new SpeechSynthesisUtterance(
+                      session.voice_preview[2],
+                    );
+                    speech.lang = session.voice_preview[0];
+                    window.speechSynthesis.cancel();
+                    window.speechSynthesis.speak(speech);
+                  }}
+                >
+                  Play preview
+                </button>
+              )}
+            </div>
+          )}
+          <div className="result">
+            <strong>{session?.state}</strong>
+            <p>
+              {session?.pending
+                ? "Awaiting confirmation"
+                : session?.outcome
+                  ? "Simulated write"
+                  : "No write"}
+            </p>
+            {Object.entries(session?.outcome || session?.pending || {}).map(
+              ([k, v]) => (
+                <p key={k}>
+                  {k} · {v}
+                </p>
+              ),
+            )}
+          </div>
+          {session?.events
+            .slice()
+            .reverse()
+            .map((e, i) => (
+              <div key={i} className="event">
+                {e.label}
+              </div>
+            ))}
+        </div>
+        <p>Local rules only. No external calls. Test PIN 999999 is rejected.</p>
+      </aside>
+    </div>
+  );
+}
+
+function Login() {
+  const [role, pickRole] = state("");
+  const [error, warn] = state(""),
+    [busy, setBusy] = state(false);
+  async function login(e) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    setBusy(true);
+    warn("");
+    try {
+      await api("auth/login", {
+        email: data.get("email"),
+        role,
+        password: data.get("password"),
+        remember: data.has("remember"),
+      });
+      location.reload();
+    } catch (e) {
+      warn(e.message);
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="entry">
+      <form className="access" onSubmit={login}>
+        <div className="wordmark">
+          <Truck size={28} />
+          Relay
+        </div>
+        <div>
+          <h1>Sign in to the desk</h1>
+          <p>Select the role assigned to your account.</p>
+        </div>
+        <label>
+          Sign in as
+          <select
+            name="role"
+            value={role}
+            required
+            onChange={(e) => pickRole(e.target.value)}
+          >
+            <option value="" disabled>
+              Choose a role
+            </option>
+            {Object.entries(roles).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          {role && <small>{hints[role]}</small>}
+        </label>
+        <label>
+          Email address
+          <input
+            autoComplete="username"
+            type="email"
+            name="email"
+            required
+            placeholder="you@company.com"
+          />
+        </label>
+        <label>
+          Password
+          <input
+            autoComplete="current-password"
+            type="password"
+            name="password"
+            required
+            placeholder="Enter your password"
+          />
+        </label>
+        <label className="remember">
+          <input type="checkbox" name="remember" />
+          Keep me signed in for 7 days
+        </label>
+        {error && <div role="alert">{error}</div>}
+        <button disabled={busy}>
+          {busy ? "Signing in…" : "Sign in"} <ArrowUpRight size={18} />
+        </button>
+        <small>Need access? Contact your desk administrator.</small>
+      </form>
+    </div>
+  );
+}
+function App() {
+  const [queue, view] = state(false);
+  const [data, set] = state(null),
+    [c, select] = state(null),
+    [id, pick] = state(ticket),
+    [search, find] = state(""),
+    [status, filter] = state("All states"),
+    [reason, choose] = state("All reasons"),
+    [msg, type] = state(""),
+    [error, warn] = state(""),
+    [busy, loading] = state(false),
+    [page, go] = state(0);
+  const version = React.useRef(0);
+  async function refresh() {
+    const seq = ++version.current;
+    try {
+      let result = ticket ? null : await api("cases");
+      let key = id || result?.rows[0]?.id;
+      let detail = key ? await api((ticket ? "chat/" : "cases/") + key) : null;
+      if (seq !== version.current) return;
+      if (
+        data &&
+        result &&
+        (data.user.email !== result.user.email ||
+          data.user.role !== result.user.role)
+      ) {
+        location.reload();
+        return;
+      }
+      if (error === "Sign in") warn("");
+      set(result);
+      select(detail);
+      if (!id && key) pick(key);
+    } catch (e) {
+      if (e.message === "Sign in") {
+        set(null);
+        type("");
+        select(null);
+        pick("");
+      }
+      warn(e.message);
+    }
+  }
+  effect(() => {
+    refresh();
+    let t = setInterval(refresh, 3500);
+    return () => {
+      clearInterval(t);
+      version.current++;
+    };
+  }, [id]);
+  async function action(a, text = "action") {
+    if (busy || !text.trim()) return;
+    loading(true);
+    warn("");
+    try {
+      await api(ticket ? "chat/" + ticket : "cases/" + id + "/" + a, text);
+      type("");
+      await refresh();
+    } catch (e) {
+      if (e.message === "Sign in") {
+        set(null);
+        type("");
+        select(null);
+        pick("");
+      }
+      warn(e.message);
+    } finally {
+      loading(false);
+    }
+  }
+  const notice = error && (
+    <div role="alert" onClick={() => warn("")}>
+      {error} ×
+    </div>
+  );
+  if (error === "Sign in") return <Login />;
+  const judge = data?.user?.role === "judge";
+  const compose = (
+    <form
+      className="compose"
+      onSubmit={(e) => {
+        e.preventDefault();
+        action("reply", msg);
+      }}
+    >
+      <input
+        maxLength={1500}
+        placeholder={ticket ? "Type a message" : "Reply as operations"}
+        value={msg}
+        onChange={(e) => type(e.target.value)}
+      />
+      <button aria-label="Send" disabled={busy || !msg.trim()}>
+        <Send size={18} />
+      </button>
+    </form>
+  );
+  if (ticket)
+    return c ? (
+      <main className="phone">
+        <header>
+          <Truck />
+          <div>
+            <strong>{c.brand} delivery</strong>
+            <small>
+              {c.awb} · {c.state}
+            </small>
+          </div>
+        </header>
+        <Bubble c={c} customer={true} />
+        {notice}
+        {c.state === "Opted out" ? <p>Messages stopped</p> : compose}
+      </main>
+    ) : (
+      notice || "Opening chat…"
+    );
+  if (!data) return notice || "Connecting to desk…";
+  const admin = data.user.role === "admin";
+  function openQueue(stateName) {
+    filter(stateName);
+    view(true);
+    go(0);
+    find("");
+    choose("All reasons");
+    const first = data.rows.find(
+      (r) => stateName === "All states" || r.state === stateName,
+    );
+    if (first) {
+      pick(first.id);
+      type("");
+      select(null);
+    }
+  }
+  const rows = data.rows.filter(
+    (r) =>
+      (status === "All states" || r.state === status) &&
+      (reason === "All reasons" || r.reason === reason) &&
+      [r.brand, r.awb, r.lang]
+        .join(" ")
+        .toLowerCase()
+        .includes(search.toLowerCase()),
+  );
+  const metrics = [
+    [MessagesSquare, "Contacted", data.contacted, "Opening messages"],
+    [CircleCheck, "Resolved", data.resolved, "Confirmed updates"],
+    [
+      PackageCheck,
+      "Rescue rate",
+      <Rate value={data.delivered} total={data.rows.length} />,
+      data.delivered + " delivered · " + data.rescued + " recovery actions",
+    ],
+    [
+      Timer,
+      "Median resolution",
+      data.median == null
+        ? "—"
+        : data.median < 60
+          ? data.median + "s"
+          : Math.round(data.median / 60) + "m",
+      "From first contact",
+    ],
+  ];
+  return (
+    <>
+      <header>
+        <div className="brand">
+          <Truck /> Relay
+        </div>
+        <span>
+          {admin
+            ? "Administration"
+            : judge
+              ? "Scenario lab"
+              : "Operations desk"}
+        </span>
+        <div className="right">
+          <Radio size={16} />
+          {judge
+            ? "Simulation only"
+            : data.rehearsal
+              ? "Local TMS rehearsal"
+              : data.demo
+                ? "Local demo"
+                : "TMS mode"}
+        </div>
+        <span className="role">{data.user.role}</span>
+        <button
+          className="exit"
+          onClick={async () => {
+            try {
+              await api("auth/logout", {});
+              location.reload();
+            } catch (e) {
+              warn(e.message);
+            }
+          }}
+        >
+          Sign out
+        </button>
+      </header>
+      <main>
+        <div className="heading">
+          <div>
+            <label>LAST MILE / NDR</label>
+            <h1>
+              {admin && !queue
+                ? "Recovery overview"
+                : judge
+                  ? "Try the delivery agent"
+                  : "Delivery recovery"}
+            </h1>
+            {judge && (
+              <p>
+                Use fictional replies to explore the agent. No shipment will
+                change.
+              </p>
+            )}
+          </div>
+          {admin && (
+            <button
+              onClick={() => (queue ? view(false) : openQueue("All states"))}
+            >
+              {queue ? "Back to overview" : "Open operations desk"}
+            </button>
+          )}
+          {c &&
+            rows.some((r) => r.id === c.id) &&
+            !judge &&
+            (!admin || queue) && (
+              <a href={"/#" + c.id} target="_blank" rel="noreferrer">
+                Customer chat <ExternalLink size={16} />
+              </a>
+            )}
+        </div>
+        {notice}
+        {judge ? (
+          <Judge />
+        ) : (
+          <>
+            {" "}
+            <section>
+              {metrics.map(([Icon, title, num, note]) => (
+                <article key={title}>
+                  <Icon size={19} />
+                  {title}
+                  <strong>{num}</strong>
+                  <small>{note}</small>
+                </article>
+              ))}
+            </section>
+            {admin && !queue ? (
+              <Admin data={data} open={openQueue} />
+            ) : (
+              <div className="panes">
+                <aside>
+                  <h3>
+                    Shipment queue <em>{rows.length}</em>
+                  </h3>
+                  <div className="search">
+                    <Search size={17} />
+                    <input
+                      placeholder="Search AWB, brand or language"
+                      value={search}
+                      onChange={(e) => {
+                        find(e.target.value);
+                        go(0);
+                      }}
+                    />
+                  </div>
+                  <div className="filters">
+                    <select
+                      aria-label="State"
+                      value={status}
+                      onChange={(e) => {
+                        filter(e.target.value);
+                        go(0);
+                      }}
+                    >
+                      {[
+                        "All states",
+                        "Waiting",
+                        "Human",
+                        "Review",
+                        "Syncing",
+                        "Closed",
+                        "Resolved",
+                        "Opted out",
+                      ].map((s) => (
+                        <option key={s}>{s}</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Reason"
+                      value={reason}
+                      onChange={(e) => {
+                        choose(e.target.value);
+                        go(0);
+                      }}
+                    >
+                      <option>All reasons</option>
+                      {Object.entries(reasons).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="list">
+                    {rows.slice(page * 25, page * 25 + 25).map((r) => (
+                      <button
+                        key={r.id}
+                        className={r.id === id ? "active" : ""}
+                        onClick={() => {
+                          pick(r.id);
+                          type("");
+                          select(null);
+                        }}
+                      >
+                        <span>
+                          {r.awb}
+                          <small>
+                            {r.brand} · {reasons[r.reason]}
+                          </small>
+                        </span>
+                        <em className={r.state}>{r.state}</em>
+                      </button>
+                    ))}
+                    {!rows.length && <p>No matching shipments</p>}
+                  </div>
+                  {rows.length > 25 && (
+                    <div className="filters">
+                      <button disabled={!page} onClick={() => go(page - 1)}>
+                        Previous
+                      </button>
+                      {page + 1}
+                      <button
+                        disabled={(page + 1) * 25 >= rows.length}
+                        onClick={() => go(page + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </aside>
+                {c && rows.some((r) => r.id === c.id) && (
+                  <>
+                    <div className="conversation">
+                      <h3>
+                        <UserRound size={18} />
+                        {c.brand} <small>{c.lang.toUpperCase()}</small>
+                        {!judge &&
+                          (data.user.role === "admin" ||
+                            ["Waiting", "Human"].includes(c.state)) &&
+                          ["Waiting", "Human", "Review", "Syncing"].includes(
+                            c.state,
+                          ) && (
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                action(
+                                  c.state === "Human"
+                                    ? "release"
+                                    : c.state === "Waiting"
+                                      ? "take"
+                                      : "retry",
+                                )
+                              }
+                            >
+                              <Headphones size={15} />
+                              {c.state === "Human"
+                                ? "Resume bot"
+                                : c.state === "Waiting"
+                                  ? "Take over"
+                                  : "Retry sync"}
+                            </button>
+                          )}
+                      </h3>
+                      <Bubble c={c} customer={false} />
+                      {c.state === "Human" ? (
+                        compose
+                      ) : (
+                        <footer>
+                          {c.state} · {c.awb}
+                          {!judge && (
+                            <a
+                              href={"/#" + c.id}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              Open chat <ArrowUpRight size={14} />
+                            </a>
+                          )}
+                        </footer>
+                      )}
+                    </div>
+                    <aside className="timeline">
+                      <h3>
+                        <History size={18} />
+                        Activity
+                      </h3>
+                      <div className="list">
+                        {c.events
+                          .slice()
+                          .reverse()
+                          .map((e, i) => (
+                            <div className="event" key={i}>
+                              {e.label}
+                              <small>{time(e.time)}</small>
+                            </div>
+                          ))}
+                      </div>
+                      {c.final && <p>Verified · {c.final}</p>}
+                      {c.state === "Resolved" &&
+                        !c.final &&
+                        c.outcome?.action !== "rto" && (
+                          <div className="verify">
+                            <small>Record verified courier result</small>
+                            {["delivered", "returned"].map((v) => (
+                              <button
+                                key={v}
+                                disabled={busy}
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      "Verified " +
+                                        v +
+                                        " with courier? This records the final result.",
+                                    )
+                                  )
+                                    action(v);
+                                }}
+                              >
+                                {v}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      {c.outcome && (
+                        <p>
+                          {c.outcome.action.replace("_", " ")} {c.outcome.date}{" "}
+                          {c.outcome.slot}
+                        </p>
+                      )}
+                    </aside>
+                  </>
+                )}
+              </div>
+            )}
+            <p>
+              {data.cost != null && <b>₹{data.cost} per verified rescue · </b>}
+              Rescue rate uses desk-verified deliveries divided by all NDRs. A
+              scheduled retry alone does not count.
+            </p>
+          </>
+        )}
+      </main>
+    </>
+  );
+}
+createRoot(document.getElementById("root")).render(<App />);

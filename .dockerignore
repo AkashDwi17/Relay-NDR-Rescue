@@ -1,0 +1,11 @@
+.git
+.env
+*.db*
+*.key
+node_modules
+.venv
+pilot
+
+.tools
+.relay312
+.env.*

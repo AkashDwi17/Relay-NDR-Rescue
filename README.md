@@ -1,0 +1,126 @@
+# Relay v4 · Dellivery NDR Rescue
+
+[हिंदी में Windows setup, credentials और voice testing](docs/SETUP-HINDI.md) · [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md)
+
+A FastAPI service polls the Dellivery v1.1 sandbox, opens a multilingual web conversation, verifies customer changes and writes them back to the TMS. React provides the chat, recovery queue, administration overview and isolated Judge lab. Python 3.12 is recommended. The built UI is included.
+
+## Test logins
+
+Open the app root in an incognito window and select the role matching the account. The following are recommended **test identities to provision** with the three create commands below. No accounts are preloaded. Use a unique 15+ character password for each, transmit credentials privately to reviewers and revoke them after judging.
+
+| Role | Suggested test email | What to verify |
+|---|---|---|
+| Judge | judge@example.org | Try fictional conversations, confirmation and STOP. Replay never writes to the TMS. |
+| Operations | ops@example.org | Open a sandbox shipment, take over, reply and release it. |
+| Admin | admin@example.org | Inspect metrics and sync, open the desk and review uncertain writes. Keep admin access with the operator. |
+
+Use separate browser profiles or sign out between roles. Customer links and the automated evaluator require no staff login. [Role guide](docs/LOGIN.md)
+
+## Configuration and feature status
+
+[.env.example](.env.example) contains blank secret fields and local mock defaults. Copy it to .env only for a new installation. The official launcher overrides local mock settings. RELAY_PORT selects the local port and defaults to 8000. Use the Docker settings below for hosted grading. See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram, storage model and design trade-offs.
+
+| Area | Implemented and checked | Remaining validation |
+|---|---|---|
+| M1 | [Discovery note](docs/discovery.md) and success targets | Confirm operational baselines in a rollout |
+| M2, M4 | Official sandbox, paging, retries, rate limits, idempotency, SQLite timeline | Re-run both hooks on the deployed host |
+| M3 | Four language variants, slot, address, landmark, prepaid, RTO, one reminder | Hidden conversations and actual delivery outcomes |
+| M5 | Desk filters, takeover, resolution metrics, role-specific views | Hosted incognito and restart checks |
+| M6 | Allowlisted model input, restricted offers, opt-out, access controls | Check host logging and secret handling |
+| G1, G2 | Offline evaluation, spend per verified rescue, brand policy file | Enter measured spend and configure each pilot brand |
+| Bonus | Hindi and Tamil script, TMS PIN lookup, single outbound voice notification | Twilio adapter tested with mocked provider responses. A real call requires credentials and consent. |
+
+## AI usage log
+
+| Work | AI assistance | Validation and limits |
+|---|---|---|
+| Implementation | ChatGPT/Codex assisted with Python orchestration, TMS adapter, role-specific React UI and documentation. | Regression tests, browser role flows and sandbox reads after writes. Review generated changes before release. |
+| Runtime | Optional Gemini classifies uncertain allowlisted keywords. Local language rules and trigram matching handle other turns. | The model cannot directly invoke the TMS. Responses use local templates and changes require confirmation except STOP. |
+| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 37 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+
+## Evaluator contract
+
+Set ENABLE_EVAL=true before startup. Retain the exact routes and JSON field names. See [API examples](docs/integration.md).
+
+| POST path | Request fields | Response fields |
+|---|---|---|
+| /api/eval/conversations | awb, tms_api_key | conversation_id, messages with text |
+| /api/eval/conversations/{id}/messages | text | messages with text |
+
+TMS write suffixes are reattempt, address, payment-mode, rto and opt-out. Internal action labels remain reattempt, address_update, prepaid, rto and opt_out. No separate evaluator tool-name list was supplied in the brief.
+
+## Run on Windows
+
+Existing v2 users should follow [the upgrade guide](docs/WINDOWS.md). For a clean checkout, open PowerShell at the project root.
+
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe desk_auth.py create admin
+.\.venv\Scripts\python.exe desk_auth.py create operations
+.\.venv\Scripts\python.exe desk_auth.py create judge
+.\.venv\Scripts\python.exe official.py
+~~~
+
+Open http://127.0.0.1:8000 and select your assigned role. The first launch provisions a private tenant unless a TMS_API_KEY is supplied. Keep sandbox.key, desk.key, accounts.db and official.db private. Back up the encryption key along with the database in separate secure storage. Stay with one worker. Allow a few minutes for the paginated feed. The app opens chat threads locally. Operations can copy a private customer chat link from a selected shipment. This pilot does not deliver outbound WhatsApp notifications.
+
+In another terminal at the same folder, run the following checks. Verification creates a separate test tenant and schedules one sandbox retry. The offline evaluation uses a fixed Monday and a serviceability stub. The 300 sample outcomes do not establish accuracy on hidden conversations.
+
+~~~powershell
+.\.venv\Scripts\python.exe official.py verify
+.\.venv\Scripts\python.exe pilot.py fetch
+.\.venv\Scripts\python.exe run.py check
+~~~
+
+For local simulation only, stop the app and run python run.py pilot after fetching the pack. For UI changes use npm ci followed by npm run build. Edit brands.json to configure greetings, languages and allowed actions. Gemini is optional for uncertain intent. Use GEMINI_API_KEY and GEMINI_MODEL in a private .env file. Only allowlisted keywords are sent. Set PILOT_COST_INR to total cohort spend for estimated cost per desk-verified rescue.
+
+## Hindi-first voice and language support
+
+Customer language wins when provided. Missing preferences default to Hindi. The Judge lab starts in Hindi. Choose No reply · voice to fast-forward through one reminder and desk handoff. Play preview uses browser speech synthesis when available. This is a simulation. Enter STOP or स्टॉप in customer chat to opt out. Official address corrections call the serviceability API. The lab rejects 999999 as a fixture.
+
+Voice is off by default. To test without telephony, set VOICE_MODE=simulate before the second no-reply interval. In test mode the provider dials only the operator-configured test phone for one selected sandbox AWB. In customer mode the number must also match the recorded phone. Both require explicit VOICE_CONSENT=true, VOICE_AWB, VOICE_TO and TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM. Do not call dataset numbers. Hindi and Hinglish use Hindi speech. Tamil and English use their corresponding voices. No audio is recorded by the application. A submitted call cannot be recalled by a later STOP. Review the [call setup](docs/SETUP-HINDI.md) and [Twilio voice rules](https://www.twilio.com/en-us/guidelines/in/voice) before live testing.
+
+## Publish and deploy
+
+Use the clean extracted source folder, separate from the installed working folder. Create a new **public** repo after brief unlock. With authenticated GitHub CLI run these commands after checking the staged file list. Exclude all secrets, database files, local datasets, installers from older versions and backups.
+
+~~~powershell
+git init -b main
+git add .
+git diff --cached --name-only
+python preflight.py
+~~~
+
+Only proceed after checking staged changes and remediating any sensitive files.
+
+~~~powershell
+git commit -m "Implement Dellivery NDR rescue pilot"
+gh repo create Relay-NDR-Rescue --public --source=. --remote=origin --push
+~~~
+
+1. Connect this repository to a Docker web host with HTTPS, persistent writable storage mounted at /data for uid 1000 and shell access. Use the included Dockerfile, one instance, one worker, health path /health. Mount storage before starting.
+2. Set DEMO=false, SEED_DEMO=false, ENABLE_EVAL=true, LOCAL_REHEARSAL=false, TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net. Store TMS_API_KEY privately using the contents of sandbox.key or a separate newly provisioned tenant. A fresh tenant avoids reusing previous demo shipments. Generate a fresh DATA_KEY locally with the following command and store it as a persistent host secret. Never rotate it without a data migration. Set optional Gemini and cost variables as needed. Docker sets AUTH_DB, DB and COOKIE_SECURE. Do not run official.py as the Docker start command.
+3. Deploy. In the host shell run python desk_auth.py create admin, then repeat for operations and judge with separate emails. Share only dedicated test credentials through private submission fields. Disable request body and access logging at the proxy. Do not cache chat or API paths.
+4. From your Windows project run .\.venv\Scripts\python.exe official.py verify https://YOUR-OWN-APP-HOST with your real URL. This sends a disposable sandbox key to that host. Verify all roles in separate browser profiles, human takeover and persistence after a restart. Submit public repo and HTTPS app URLs. Disable ENABLE_EVAL when judging ends.
+
+~~~powershell
+.\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+~~~
+
+## Evidence and boundaries
+
+See [discovery](docs/discovery.md), [roles](docs/LOGIN.md), [API and checks](docs/integration.md), [sample scores](docs/results.json) and [walkthrough](docs/walkthrough.md). No real courier routing, payment collection, interactive voice bot or production messaging integration. The public evaluation API is for the sandbox only. Test data must remain synthetic. Before any real rollout add tenant-specific staff authorization, expiring customer links, retention controls, ingress abuse limits and a durable worker queue.
+
+## Five-day submission record
+
+Start on the first pilot day and push genuine changes on each of the five days. Use one repository, preserve its history and check the default branch in GitHub. A ZIP does not carry commit history. Suggested milestones are initial source and discovery, sandbox regressions, multilingual edge cases, deployment and incognito testing, then walkthrough and final verification. Record actual results as they happen.
+
+Before each push run python preflight.py from the repository root. It inspects staged content and local reachable history without printing matched values. Also run a dedicated secret scanner such as Gitleaks with redaction across all refs. Pattern checks cannot prove that all secrets are absent. Revoke any exposed keys and remove sensitive history before publishing.
+
+After deployment substitute the actual URLs and run the following in the clean source repo.
+
+~~~powershell
+python preflight.py --final --repo OWNER/Relay-NDR-Rescue --live https://YOUR-OWN-APP-HOST
+~~~
+
+The script checks anonymous HTTP access, remote mode, OpenAPI routes, public repo metadata, branch HEAD and local dates. Confirm the dates fall inside the contest window on the public default branch. In a new incognito session load the HTTPS root, sign in with the provisioned Judge account, complete a simulated conversation and sign out. Run the separate official.py verify command from the installed project to prove write-back. Record the actual URLs, test date, commit and result in the submission.

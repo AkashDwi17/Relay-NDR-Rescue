@@ -1,0 +1,56 @@
+# Relay architecture
+
+## How a shipment moves through Relay
+
+```mermaid
+flowchart TD
+  T["Dellivery sandbox"] -->|"Open NDR pages"| I["Polling or lookup by AWB"]
+  E["Automated evaluator"] -->|"Tenant key and AWB"| I
+  I --> A["FastAPI conversation orchestrator"]
+  C["Customer web chat"] <-->|"Private conversation ID"| A
+  E <-->|"Customer messages and replies"| A
+  A <-->|"Allowlisted terms and intent label"| G["Optional Gemini fallback"]
+  A -->|"No reply after reminder"| V["Optional consented Twilio call"]
+  A <-->|"Case, suppression, receipts"| D[("SQLite case database")]
+  A -->|"Confirmed change or STOP"| W["Rate-limited TMS client"]
+  W -->|"Stable idempotency key"| T
+  W -->|"Acceptance or uncertain result"| A
+  O["Operations and Admin"] <-->|"Timeline and takeover"| A
+  O --> S["Role and session checks"]
+  J["Judge lab"] --> S
+  S --> U[("SQLite account database")]
+  J --> R["Isolated replay with simulated writes"]
+```
+
+The desk polls the API for updates. FastAPI polls open NDRs in pages of 50 and waits three minutes between sweeps. The evaluation hook can start a conversation directly with a different tenant key. The chat URL contains a random capability in its fragment. Anyone with that link can act as the customer. Share it privately.
+
+## Storage
+
+| Table | Key and fields | Purpose |
+|---|---|---|
+| cases | id primary key, unique event digest, contact digest, indexed lookup, encrypted content | One row per tenant and NDR. Lookup uses tenant and AWB. The encrypted JSON includes TMS credentials, messages, timeline, language, draft, pending confirmation, write and disposition. |
+| blocked | contact digest primary key | Suppress messages for a tenant and phone, falling back to AWB if the number is absent. |
+| receipts | operation digest primary key, encrypted payload | Record accepted writes using the same operation identifier as the TMS. |
+| accounts | email primary key, password hash, role | Admin, Operations or Judge. Passwords use Argon2. |
+| sessions | token fingerprint primary key, email, expiry | Multiple sessions per account. Sign-out revokes a session. |
+
+The first three tables live in DB, the other two in AUTH_DB. Back up persistent SQLite volumes and separately protect DATA_KEY. Fernet encrypts case and receipt payloads. Digests and account metadata remain visible to a database reader.
+
+## Decision and write path
+
+1. Deduplicate by tenant and NDR. Apply suppression before sending an opening. A silent case receives one reminder after REMINDER_SECONDS and is assigned to a human after another interval.
+2. Check STOP before other intents. Human takeover clears outstanding proposals. Language patterns, local character trigram matching and optional Gemini classification inform the policy. A model label cannot authorize a write.
+3. Verify the PIN with the TMS or validate the slot in IST. Display the proposal and require a fresh confirmation. STOP records local suppression immediately and requests remote opt-out.
+4. Persist Syncing, then POST with a key derived from event and sorted action payload. Retry transient failures with the same key. The client limits each tenant to 30 attempts per minute within one process. Record a receipt on acceptance. Uncertain writes enter Review. An admin checks the shipment timeline before retrying.
+5. Count a scheduled delivery as an accepted action. Count a rescue only after a desk-verified delivery. Separate external evaluation tenants from the operational cohort.
+
+## Trade-offs
+
+- A single worker, SQLite and a process lock simplify concurrent confirmations. Slow API calls can block other chats. For multiple replicas move the limiter, durable work queue and transactional state to shared infrastructure.
+- Polling avoids webhook provisioning. Open pages can shift during a sweep. Deduplication and later sweeps reconcile events still open. Monitor outreach lag.
+- Fixed reply templates constrain commitments. Keyword filtering reduces PII exposure and loses context. Route uncertain changes to people. Avoid proxy access logs and body capture.
+- The pilot measures chat creation and desk verification. Production needs channel delivery receipts, expiring links, retention controls, staff tenant boundaries and courier disposition reconciliation.
+
+## Voice escalation
+
+The five-second scheduler transitions unanswered conversations to Human after one reminder and another interval. On that transition a desk-only eligibility check compares the selected AWB and tenant, consent and destination. Customer mode additionally matches a digest of the normalized customer number. Judge and external evaluation sessions cannot initiate a phone call. Under the conversation lock the worker reloads the case and checks suppression before persisting a reservation. Only then does it issue one Twilio POST with a generic script. This favors missing a call over duplicating one after an ambiguous failure. A crash after reservation requires manual review. The status indicates API acceptance, not whether the person picked up. This pilot supports a single explicitly authorized destination and shipment at a time. A wider rollout needs a consent registry, calling hours, signed status callbacks and cross-case frequency caps.
