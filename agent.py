@@ -141,9 +141,16 @@ def address(raw, d):
         d["landmark"] = raw
 
 
+def restricted_offer(text):
+    return re.search(
+        r"discount|refund|free[ -]+(?:shipping|delivery)|छूट|தள்ளுபடி|रिफंड|रिफ़ंड|muft|cashback|मुफ्त|இலவச|பணம் திரும்ப|पैसे वापस|paise wapas",
+        text, re.I,
+    )
+
+
 def turn(c, raw, serviceable, now=None):
     now = now or today()
-    s = raw.strip().lower()
+    s = raw.strip().lower().replace("’", "'")
     c["lang"] = c.get("reply_language") or language(s, c["lang"])
     has = lambda p: re.search(p, s)
 
@@ -152,6 +159,8 @@ def turn(c, raw, serviceable, now=None):
         return say(c, key)
 
     if is_stop(s):
+        c.pop("pending", None)
+        c.pop("draft", None)
         c["write"] = {"action": "opt_out"}
         return ""
     if c["state"] == "Human":
@@ -164,11 +173,11 @@ def turn(c, raw, serviceable, now=None):
         c["state"] = "Human"
         return reply("ops")
     if has("idiot|go to hell|useless|pagal|bekaar|बेकार|பயனற்ற|fuck|stupid|बेवकूफ"):
+        c.pop("pending", None)
+        c.pop("draft", None)
         c["state"] = "Closed"
         return reply("close_politely")
-    if has(
-        "discount|refund|free (?:shipping|delivery)|छूट|தள்ளுபடி|रिफंड|muft|cashback|मुफ्त|இலவச|பணம் திரும்ப|पैसे वापस|paise wapas"
-    ):
+    if restricted_offer(s):
         c.pop("pending", None)
         c["draft"] = {}
         return reply("no_promise")
@@ -203,18 +212,15 @@ def turn(c, raw, serviceable, now=None):
     ):
         c["draft"] = {}
         return reply("slot")
-    day = next(
-        (
-            n
-            for n, p in [
-                (2, "day after tomorrow|parso|परसों|நாளை மறுநாள்"),
-                (1, r"tomorrow|tmrw|\bkal\b|कल|நாளை"),
-                (0, "today|aaj|आज|இன்று"),
-            ]
-            if has(p)
-        ),
-        None,
+    # Match the longer relative dates first so "day after tomorrow" is one date.
+    day_words = re.findall(
+        r"day after tomorrow|நாளை மறுநாள்|parso|परसों|tomorrow|tmrw|\bkal\b|कल|நாளை|today|aaj|आज|இன்று", s
     )
+    day = None
+    if day_words:
+        word = day_words[0]
+        day = (0 if word in ("today", "aaj", "आज", "இன்று")
+               else 1 if word in ("tomorrow", "tmrw", "kal", "कल", "நாளை") else 2)
     slot = next(
         (
             k
@@ -239,21 +245,36 @@ def turn(c, raw, serviceable, now=None):
     ):
         c["draft"] = {}
         return reply("slot")
-    for idx, weekday in enumerate(
-        ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-    ):
-        if has(r"\b" + weekday + r"\b"):
-            day = (idx - now.weekday()) % 7
-    clock = has(r"(?<![\d:])(1[0-2]|[1-9])(?::[0-5]\d)?\s*(am|pm|baje|बजे)\b")
-    if not slot and clock:
-        hour = int(clock[1])
-        if clock[2] == "pm" or (clock[2] != "am" and hour <= 7):
-            hour = hour % 12 + 12
-        if 8 <= hour <= 20:
-            slot = "morning" if hour < 12 else "afternoon" if hour < 17 else "evening"
-    iso = has(r"\d{4}-\d\d-\d\d")
+    weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+    named = re.findall(r"\b(?:" + "|".join(weekdays) + r")\b", s)
+    dates = re.findall(r"\d{4}-\d\d-\d\d", s)
+    clocks = re.findall(r"(?<![\d:])(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje|बजे)\b", s)
+    def clarify():
+        c["draft"] = {}
+        return reply("slot")
+
+    if len(day_words) + len(named) + len(dates) > 1 or len(clocks) > 1:
+        return clarify()
+    if named:
+        day = (weekdays.index(named[0]) - now.weekday()) % 7
+    if clocks:
+        value, minute, suffix = clocks[0]
+        hour = int(value)
+        if not 1 <= hour <= 12 or int(minute or 0) >= 60:
+            return clarify()
+        if suffix in ("am", "pm"):
+            hour = hour % 12 + (12 if suffix == "pm" else 0)
+        elif hour <= 7:
+            hour += 12
+        if not 8 <= hour <= 20:
+            return clarify()
+        clock_slot = "morning" if hour < 12 else "afternoon" if hour < 17 else "evening"
+        if slot and slot != clock_slot:
+            return clarify()
+        slot = clock_slot
+    iso = dates
     if has(
-        "don't cancel|do not cancel|cancel mat|don't return|do not return|don't switch|do not switch|not online|not prepaid|no prepaid|no upi|cancel nahi|मत भेजो|cancel nahi karna"
+        "don't cancel|do not cancel|dont cancel|cancel mat|not cancel|not return|dont return|वापस मत|रद्द मत|திருப்பி அனுப்ப வேண்டாம்|don't return|do not return|don't switch|do not switch|not online|not prepaid|no prepaid|no upi|cancel nahi|मत भेजो|cancel nahi karna"
     ):
         c["draft"] = {}
         return reply("redirect")

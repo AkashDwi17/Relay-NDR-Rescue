@@ -36,7 +36,17 @@ Use separate browser profiles or sign out between roles. Customer links and the 
 |---|---|---|
 | Implementation | ChatGPT/Codex assisted with Python orchestration, TMS adapter, role-specific React UI and documentation. | Regression tests, browser role flows and sandbox reads after writes. Review generated changes before release. |
 | Runtime | Optional Gemini classifies uncertain allowlisted keywords. Local language rules and trigram matching handle other turns. | The model cannot directly invoke the TMS. Responses use local templates and changes require confirmation except STOP. |
-| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 37 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 52 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+
+## Dashboard checks
+
+Use Customer chat to reply to a shipment. Desk messages are staff replies. A customer can select Hindi, Tamil, Hinglish, English or Auto. A pending slot survives a language change. The web chat checks the displayed message count before accepting a reply and always honors STOP. A scheduled retry counts as resolved only after TMS acceptance. Rescue rate counts verified deliveries across the NDR queue.
+
+The Judge lab uses fictional local data. Follow the suggested messages to compare the scenario goal with the result and inspect the simulated JSON. A custom conversation is ungraded. No live voice, model or TMS call runs in this lab.
+
+The single backend process keeps a summary of queue rows in memory after first read. SQLite remains the source of truth. Use a persistent volume mounted at /data for durable case history and suppression records. Keep the same DATA_KEY. A login snapshot only restores staff accounts. For a host without a shell, create local test accounts and run `python desk_auth.py export | Set-Clipboard` in PowerShell. Paste privately into the host secret RELAY_ACCOUNTS_B64. Never commit this value.
+
+Check /health for remote mode, evaluation_enabled and feed_status. Then run `python official.py verify https://relay-ndr-rescue.onrender.com` only if this is your deployed app. It provisions an isolated sandbox tenant and performs a real sandbox reattempt with duplicate confirmation.
 
 ## Evaluator contract
 

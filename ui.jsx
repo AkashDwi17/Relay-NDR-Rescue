@@ -148,6 +148,9 @@ function Admin({ data, open }) {
           Confirmed returns<b>{o.actions.rto || 0}</b>
         </div>
         <p>
+          Courier results recorded · {data.delivered} delivered, {data.returned}{" "}
+          returned. Return share among verified results ·{" "}
+          <Rate value={data.returned} total={data.returned + data.delivered} />.{" "}
           Final RTO rate needs courier data across the full shipment cohort.
           Target below 24%.
         </p>
@@ -242,8 +245,19 @@ function Admin({ data, open }) {
     </div>
   );
 }
+// The next day can be Sunday in India. Use the next allowed day for guided examples.
+const saturday =
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+  }).format(new Date()) === "Sat";
 const scenarios = [
-  ["CUSTOMER_NOT_REACHABLE", "hi", "कल सुबह आना", "हाँ"],
+  [
+    "CUSTOMER_NOT_REACHABLE",
+    "hi",
+    saturday ? "परसों सुबह आना" : "कल सुबह आना",
+    "हाँ",
+  ],
   [
     "ADDRESS_ISSUE",
     "en",
@@ -257,7 +271,7 @@ const scenarios = [
     "FUTURE_DELIVERY_REQUESTED",
     "en",
     "Sunday morning",
-    "Tomorrow afternoon",
+    saturday ? "Day after tomorrow afternoon" : "Tomorrow afternoon",
     "Yes",
   ],
   ["CUSTOMER_NOT_REACHABLE", "en", "STOP"],
@@ -275,6 +289,17 @@ const names = [
   "No discounts",
   "Close abuse",
   "No reply · voice",
+];
+const goals = [
+  "reattempt",
+  "address_update",
+  "prepaid",
+  "rto",
+  "reattempt",
+  "opt_out",
+  "no_promise",
+  "close_politely",
+  "no_reply",
 ];
 function Judge() {
   const [index, pick] = state(0),
@@ -317,9 +342,17 @@ function Judge() {
   effect(() => {
     play(0, "hi", []);
   }, []);
-  const next =
-    turns.every((line, i) => line === scenarios[index][2 + i]) &&
-    scenarios[index][2 + turns.length];
+  const guided = turns.every((line, i) => line === scenarios[index][2 + i]);
+  const next = guided && scenarios[index][2 + turns.length];
+  const goal = goals[index];
+  const complete = session && !busy && guided && !next;
+  const actual = session?.decision;
+  const match =
+    actual === goal &&
+    (index !== 1 || session?.outcome?.pincode === "560038") &&
+    (index !== 4 || session?.outcome?.slot === "afternoon") &&
+    (index !== 0 || session?.outcome?.slot === "morning") &&
+    (index !== 8 || (session?.voice_preview && session?.state === "Human"));
   const active = session?.state === "Waiting" && turns.length < 12;
   return (
     <div className="panes lab">
@@ -350,7 +383,9 @@ function Judge() {
             onChange={(e) => reset(index, e.target.value)}
           >
             {["en", "hinglish", "hi", "ta"].map((l) => (
-              <option key={l}>{l}</option>
+              <option key={l} value={l}>
+                {languages[l]}
+              </option>
             ))}
           </select>
           <button onClick={() => reset(index, lang)}>Reset</button>
@@ -418,6 +453,43 @@ function Judge() {
             ))}
         </div>
         <div className="list" key={index + "-" + lang + "-" + turns.length}>
+          {session && (
+            <div className="judgeReport">
+              <b>
+                {!guided
+                  ? "Custom conversation"
+                  : complete
+                    ? match
+                      ? "Matched"
+                      : "Check result"
+                    : "In progress"}
+              </b>
+              <p>
+                Scenario goal · {goal.replaceAll("_", " ")}
+                <br />
+                Current · {actual?.replaceAll("_", " ")}
+              </p>
+              <details>
+                <summary>View simulation JSON</summary>
+                <pre>
+                  {JSON.stringify(
+                    {
+                      state: session.state,
+                      language: session.language,
+                      decision: actual,
+                      pending: session.pending,
+                      outcome: session.outcome,
+                      simulated_writes: session.events.filter((e) =>
+                        e.label.startsWith("Simulated write"),
+                      ).length,
+                    },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </details>
+            </div>
+          )}
           {session?.voice_preview && (
             <div className="result">
               <strong>Voice preview · {session.voice_preview[0]}</strong>
@@ -552,7 +624,11 @@ function App() {
     [busy, loading] = state(false),
     [page, go] = state(0);
   const version = React.useRef(0);
+  const pendingPoll = React.useRef(false);
+  const currentId = React.useRef(id);
+  currentId.current = id;
   async function refresh() {
+    if (id !== currentId.current) return;
     const seq = ++version.current;
     try {
       let result = ticket ? null : await api("cases");
@@ -570,7 +646,9 @@ function App() {
         location.reload();
         return;
       }
-      if (error === "Sign in") warn("");
+      warn((prev) =>
+        prev === "Sign in" || prev === "Failed to fetch" ? "" : prev,
+      );
       set(result);
       select(detail);
       if (key && key !== id) {
@@ -589,7 +667,15 @@ function App() {
   }
   effect(() => {
     refresh();
-    let t = setInterval(refresh, 3500);
+    let t = setInterval(async () => {
+      if (pendingPoll.current || document.hidden) return;
+      pendingPoll.current = true;
+      try {
+        await refresh();
+      } finally {
+        pendingPoll.current = false;
+      }
+    }, 3500);
     return () => {
       clearInterval(t);
       version.current++;
@@ -600,7 +686,10 @@ function App() {
     loading(true);
     warn("");
     try {
-      await api(ticket ? "chat/" + ticket : "cases/" + id + "/" + a, text);
+      await api(
+        ticket ? "chat/" + ticket : "cases/" + id + "/" + a,
+        ticket ? { text, seen_messages: c.messages.length } : text,
+      );
       type("");
       await refresh();
     } catch (e) {
@@ -628,6 +717,37 @@ function App() {
       loading(false);
     }
   }
+  const visibleRows = (data?.rows || []).filter(
+    (r) =>
+      (!queueLang || r.lang === queueLang) &&
+      (status === "All states" || r.state === status) &&
+      (reason === "All reasons" || r.reason === reason) &&
+      [r.brand, r.awb, r.lang, englishNames[r.lang], languages[r.lang]]
+        .join(" ")
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  );
+  const pageRows = visibleRows.slice(page * 25, page * 25 + 25);
+  const firstVisible = pageRows[0]?.id;
+  effect(() => {
+    if (
+      ticket ||
+      !data ||
+      busy ||
+      data.user.role === "judge" ||
+      (data.user.role === "admin" && !queue)
+    )
+      return;
+    if (page && !pageRows.length) {
+      go(Math.max(0, Math.ceil(visibleRows.length / 25) - 1));
+      return;
+    }
+    if (firstVisible && !pageRows.some((r) => r.id === id)) {
+      pick(firstVisible);
+      type("");
+      select(null);
+    }
+  }, [id, firstVisible, page, data, busy, queue]);
   const notice = error && (
     <div role="alert" onClick={() => warn("")}>
       {error} ×
@@ -688,6 +808,26 @@ function App() {
         )}
         <Bubble c={c} customer={true} />
         {notice}
+        {c.confirming && !msg && (
+          <div className="quick">
+            {(
+              {
+                hi: ["हाँ", "नहीं"],
+                ta: ["ஆம்", "இல்லை"],
+                en: ["Yes", "No"],
+                hinglish: ["Haan", "Nahi"],
+              }[c.lang] || []
+            ).map((answer) => (
+              <button
+                key={answer}
+                disabled={busy}
+                onClick={() => action("reply", answer)}
+              >
+                {answer}
+              </button>
+            ))}
+          </div>
+        )}
         {c.state === "Opted out" ? <p>Messages stopped</p> : compose}
       </main>
     ) : (
@@ -711,16 +851,7 @@ function App() {
       if (id !== first.id) select(null);
     }
   }
-  const rows = data.rows.filter(
-    (r) =>
-      (!queueLang || r.lang === queueLang) &&
-      (status === "All states" || r.state === status) &&
-      (reason === "All reasons" || r.reason === reason) &&
-      [r.brand, r.awb, r.lang, englishNames[r.lang], languages[r.lang]]
-        .join(" ")
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-  );
+  const rows = visibleRows;
   const metrics = [
     [MessagesSquare, "Contacted", data.contacted, "Opening messages"],
     [CircleCheck, "Resolved", data.resolved, "Confirmed updates"],
@@ -805,7 +936,7 @@ function App() {
             </button>
           )}
           {c &&
-            rows.some((r) => r.id === c.id) &&
+            pageRows.some((r) => r.id === c.id) &&
             !judge &&
             (!admin || queue) && (
               <a href={"/#" + c.id} target="_blank" rel="noreferrer">
@@ -903,7 +1034,7 @@ function App() {
                     </select>
                   </div>
                   <div className="list">
-                    {rows.slice(page * 25, page * 25 + 25).map((r) => (
+                    {pageRows.map((r) => (
                       <button
                         key={r.id}
                         className={r.id === id ? "active" : ""}
@@ -940,7 +1071,7 @@ function App() {
                     </div>
                   )}
                 </aside>
-                {c && rows.some((r) => r.id === c.id) && (
+                {c && pageRows.some((r) => r.id === c.id) && (
                   <>
                     <div className="conversation">
                       <h3>

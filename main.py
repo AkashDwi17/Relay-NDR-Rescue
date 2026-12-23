@@ -49,6 +49,31 @@ def load(id):
     return decode(row)
 
 
+# One process owns this SQLite DB. Keep only the queue projection in memory.
+# Never cache conversations, contact data, addresses or TMS credentials here.
+_queue = None
+
+
+def projection(c):
+    row = {k: c[k] for k in (
+        "id", "awb", "brand", "state", "reason", "lang", "created",
+        "ended", "final", "answered", "voice", "source"
+    ) if k in c}
+    return dict(row, contacted=bool(c["messages"]), unattended=unclaimed(c),
+                local=c["key"] == "local-example",
+                outcome={"action": c["outcome"]["action"]} if c.get("outcome") else None)
+
+
+def queue_snapshot():
+    global _queue
+    with lock:
+        if _queue is None:
+            items = (projection(decode(row)) for row in db.execute(
+                "select content from cases order by rowid"))
+            _queue = {row["id"]: row for row in items}
+        return list(_queue.values())
+
+
 def save(c):
     db.execute(
         "insert into cases(id,event,contact,content,lookup) values(?,?,?,?,?) on conflict(id) do update set content=excluded.content",
@@ -61,6 +86,8 @@ def save(c):
         ),
     )
     db.commit()
+    if _queue is not None:
+        _queue[c["id"]] = projection(c)
 
 
 def event(c, label):
@@ -179,7 +206,7 @@ def unclaimed(c):
     )
 
 
-def deliver(id, text):
+def deliver(id, text, seen_messages=None):
     with lock:
         c = load(id)
         if (
@@ -197,6 +224,9 @@ def deliver(id, text):
             "Syncing",
         ] and not agent.is_stop(text):
             return []
+        if (seen_messages is not None and seen_messages != len(c["messages"])
+                and not agent.is_stop(text)):
+            raise HTTPException(409, "Chat updated. Review the latest message before replying.")
         if unclaimed(c) and not agent.is_stop(text):
             c["state"] = "Waiting"
             c.pop("last", None)
@@ -430,7 +460,7 @@ def overview(cs):
         completed=len(retried),
         successful=sum(c["final"] == "delivered" for c in retried),
         brands=len({c["brand"] for c in cs}),
-        unclaimed=sum(unclaimed(c) for c in cs),
+        unclaimed=sum(c["unattended"] for c in cs),
         reminder_seconds=interval,
         replied=sum(bool(c.get("answered")) for c in cs),
         feed=feed_status.copy(),
@@ -467,6 +497,7 @@ def replay(body: Replay, user=Depends(desk_auth.identity)):
         raise HTTPException(400, "Invalid scenario")
     c = dict(
         sandbox_demo=True,
+        reply_language=body.language,
         reason=body.reason,
         lang=body.language,
         brand="Demo Store",
@@ -507,6 +538,8 @@ def replay(body: Replay, user=Depends(desk_auth.identity)):
         events=c["events"],
         state=c["state"],
         outcome=c.get("write"),
+        decision=(c.get("write") or {}).get("action") or ("awaiting_confirmation" if c.get("pending") else c.get("last", "waiting")),
+        language=c["lang"],
         pending=None if c.get("write") else c.get("pending"),
     )
 
@@ -520,7 +553,8 @@ class Begin(BaseModel):
     tms_api_key: str = Field(pattern=r"^[!-~]{1,300}$")
 
 
-if os.getenv("ENABLE_EVAL") == "true":
+eval_enabled = os.getenv("ENABLE_EVAL") == "true"
+if eval_enabled:
 
     @app.post("/api/eval/conversations")
     def begin(body: Begin):
@@ -560,21 +594,15 @@ def health():
         if os.getenv("LOCAL_REHEARSAL") == "true"
         else "demo"
         if demo
-        else "remote"
+        else "remote",
+        "evaluation_enabled": eval_enabled,
+        "feed_status": feed_status["status"],
     }
 
 
 @app.get("/api/cases")
 def cases(user=Depends(desk_auth.identity)):
-    with lock:
-        cs = (
-            samples()
-            if user["role"] == "judge"
-            else [
-                decode(row)
-                for row in db.execute("select content from cases order by rowid")
-            ]
-        )
+    cs = samples() if user["role"] == "judge" else queue_snapshot()
     # Keep isolated evaluation keys out of the operational cohort.
     if user["role"] != "judge":
         cs = [
@@ -582,7 +610,7 @@ def cases(user=Depends(desk_auth.identity)):
             for c in cs
             if c.get("source") != "evaluation"
             and not (
-                os.getenv("LOCAL_REHEARSAL") == "true" and c["key"] != "local-example"
+                os.getenv("LOCAL_REHEARSAL") == "true" and not c["local"]
             )
         ]
     durations = [
@@ -601,13 +629,13 @@ def cases(user=Depends(desk_auth.identity)):
         delivered=delivered,
         overview=overview(cs) if user["role"] == "admin" else None,
         returned=returned,
-        cost=round(float(cost) / delivered, 2) if cost and delivered else None,
+        cost=round(float(cost) / delivered, 2) if cost and delivered and re.fullmatch(r"\d{1,12}(?:\.\d{1,4})?", cost) else None,
         user=user,
         rows=[
             {k: c[k] for k in ("id", "brand", "awb", "lang", "reason", "state")}
             for c in cs
         ],
-        contacted=sum(bool(c["messages"]) for c in cs),
+        contacted=sum(c.get("contacted", bool(c.get("messages"))) for c in cs),
         resolved=len(durations),
         rescued=recovered,
         median=round(statistics.median(durations)) if durations else None,
@@ -671,11 +699,7 @@ def manage(id: str, action: str, body: Text, user=Depends(desk_auth.identity)):
             c.pop("last", None)
             event(c, "Automation resumed")
         elif action == "reply" and c["state"] == "Human":
-            if re.search(
-                "refund|discount|free|छूट|मुफ्त|தள்ளுபடி|இலவச|muft|cashback",
-                body.text,
-                re.I,
-            ):
+            if agent.restricted_offer(body.text) or re.search("free|मुफ्त|இலவச", body.text, re.I):
                 raise HTTPException(400, "Offer restricted")
             c["desk_owned"] = True
             add(c, body.text, "Desk")
@@ -700,6 +724,10 @@ def manage(id: str, action: str, body: Text, user=Depends(desk_auth.identity)):
             raise HTTPException(409, "Action unavailable")
         save(c)
         return {"state": c["state"]}
+
+
+class CustomerText(Text):
+    seen_messages: int | None = Field(default=None, ge=0)
 
 
 class LanguageChoice(BaseModel):
@@ -757,12 +785,13 @@ def chat(id: str):
         c = load(id)
     history = [dict(m, text=m.get("display", m["text"])) for m in c["messages"]]
     return dict(brand=c["brand"], state=c["state"], messages=history, awb=c["awb"],
+                confirming=bool(c.get("pending")) and c["state"] == "Waiting",
                 lang=c["lang"], language=c.get("reply_language", "auto"), languages=choices(c))
 
 
 @app.post("/api/chat/{id}")
-def customer(id: str, body: Text):
-    return dict(messages=deliver(id, body.text))
+def customer(id: str, body: CustomerText):
+    return dict(messages=deliver(id, body.text, body.seen_messages))
 
 
 @app.get("/")

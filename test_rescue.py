@@ -403,6 +403,62 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.begin()["messages"], [])
         self.assertEqual(self.send("hi"), [])
 
+    def test_ambiguous_slots(self):
+        with patch("agent.today", return_value=date(2026,12,23)):
+            for line in ["tomorrow at 12 am", "today or tomorrow morning",
+                         "tomorrow morning 6 pm", "tomorrow at 2 pm or 5 pm",
+                         "कल सुबह 6 pm", "tomorrow 11:65 pm"]:
+                self.send(line)
+                self.assertFalse(main.load(self.id).get("pending"), line)
+            self.send("yes")
+            self.assertFalse(self.receipts())
+
+    def test_day_after_and_noon(self):
+        with patch("agent.today", return_value=date(2026,12,26)):
+            self.send("day after tomorrow 12 pm")
+            d = main.load(self.id)["pending"]
+            self.assertEqual((d["date"],d["slot"]),("2026-12-28","afternoon"))
+
+    def test_no_accidental_return(self):
+        for text in ["don’t cancel it", "dont return it", "वापस मत भेजो", "திருப்பி அனுப்ப வேண்டாம்"]:
+            self.send(text)
+            self.assertFalse(main.load(self.id).get("pending"),text)
+        self.assertFalse(self.receipts())
+
+    def test_stale_chat_and_stop(self):
+        url = "/api/chat/" + self.id
+        self.send("cancel order")
+        snapshot = api.get(url).json()
+        self.assertTrue(snapshot["confirming"])
+        self.send("pay online")
+        payload = dict(text="yes",seen_messages=len(snapshot["messages"]))
+        self.assertEqual(api.post(url,json=payload).status_code,409)
+        self.assertFalse(self.receipts())
+        payload["text"]="STOP"
+        api.post(url,json=payload).raise_for_status()
+        self.assertEqual(self.receipts()[0]["action"],"opt-out")
+        self.assertFalse(main.load(self.id).get("pending"))
+
+    def test_desk_offer_guard(self):
+        path = "/api/cases/" + self.id
+        desk.post(path + "/take",json={"text":"take"}).raise_for_status()
+        for text in ["पैसे वापस मिलेंगे", "பணம் திரும்ப", "Free delivery", "Paise wapas"]:
+            self.assertEqual(desk.post(path+"/reply",json={"text":text}).status_code,400)
+
+    def test_health(self):
+        status = api.get("/health").json()
+        self.assertTrue(status["evaluation_enabled"])
+        self.assertEqual(status["mode"],"demo")
+        self.assertIn("feed_status", status)
+
+    def test_warm_overview(self):
+        main.queue_snapshot()
+        with patch("main.decode",side_effect=AssertionError("decrypted queue twice")):
+            with patch.dict(os.environ,PILOT_COST_INR="invalid"):
+                self.assertIsNone(desk.get("/api/cases").json()["cost"])
+        for item in main.queue_snapshot():
+            self.assertTrue({"key","messages","events","contact","draft"}.isdisjoint(item))
+
     def test_clock(self):
         with patch("agent.today", return_value=date(2026, 12, 21)):
             self.send("kal 2 baje aana")
