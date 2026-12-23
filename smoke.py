@@ -72,6 +72,7 @@ def run():
     desk = "http://127.0.0.1:18091"
     env = dict(
         os.environ,
+        DATABASE_URL="", REQUIRE_POSTGRES="false", RELAY_ACCOUNTS_B64="", VOICE_MODE="off",
         DB=str(DB),
         DATA_KEY=get_key().decode(),
         OPS_TOKEN=uuid.uuid4().hex,

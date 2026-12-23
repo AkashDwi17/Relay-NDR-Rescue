@@ -11,7 +11,7 @@ flowchart TD
   E <-->|"Customer messages and replies"| A
   A <-->|"Allowlisted terms and intent label"| G["Optional Gemini fallback"]
   A -->|"No reply after reminder"| V["Optional consented Twilio call"]
-  A <-->|"Case, suppression, receipts"| D[("SQLite case database")]
+  A <-->|"Case, suppression, receipts"| D[("PostgreSQL or local SQLite")]
   A -->|"Confirmed change or STOP"| W["Rate-limited TMS client"]
   W -->|"Stable idempotency key"| T
   W -->|"Acceptance or uncertain result"| A
@@ -34,7 +34,7 @@ The desk polls the API for updates. FastAPI polls open NDRs in pages of 50 and w
 | accounts | email primary key, password hash, role | Admin, Operations or Judge. Passwords use Argon2. |
 | sessions | token fingerprint primary key, email, expiry | Multiple sessions per account. Sign-out revokes a session. |
 
-The first three tables live in DB, the other two in AUTH_DB. Back up persistent SQLite volumes and separately protect DATA_KEY. Fernet encrypts case and receipt payloads. Digests and account metadata remain visible to a database reader.
+The first three tables use DATABASE_URL or local SQLite DB. PostgreSQL also stores a Fernet key check in relay_meta. The other two tables use AUTH_DB. On startup Relay rebuilds its queue from encrypted cases. The open feed inserts unseen events in batches and never deletes missing cases. Back up persistent SQLite volumes and separately protect DATA_KEY. Fernet encrypts case and receipt payloads. Digests and account metadata remain visible to a database reader.
 
 ## Decision and write path
 
@@ -46,7 +46,7 @@ The first three tables live in DB, the other two in AUTH_DB. Back up persistent 
 
 ## Trade-offs
 
-- A single worker, SQLite and a process lock simplify concurrent confirmations. Slow API calls can block other chats. For multiple replicas move the limiter, durable work queue and transactional state to shared infrastructure.
+- A single worker, one database connection and a process lock simplify concurrent confirmations. Slow API calls can block other chats. For multiple replicas move the limiter, durable work queue and transactional state to shared infrastructure.
 - Polling avoids webhook provisioning. Open pages can shift during a sweep. Deduplication and later sweeps reconcile events still open. Monitor outreach lag.
 - Fixed reply templates constrain commitments. Keyword filtering reduces PII exposure and loses context. Route uncertain changes to people. Avoid proxy access logs and body capture.
 - The pilot measures chat creation and desk verification. Production needs channel delivery receipts, expiring links, retention controls, staff tenant boundaries and courier disposition reconciliation.

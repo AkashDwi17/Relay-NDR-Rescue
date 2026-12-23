@@ -1,8 +1,9 @@
 from datetime import date, timedelta
 from collections import Counter
 import json
-import agent, main, pilot
 import os
+os.environ.update(DATABASE_URL="", REQUIRE_POSTGRES="false", DB=":memory:", AUTH_DB=":memory:", RELAY_ACCOUNTS_B64="")
+import agent, main, pilot
 
 os.environ["GEMINI_API_KEY"] = ""
 

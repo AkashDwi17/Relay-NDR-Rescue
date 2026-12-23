@@ -1,4 +1,4 @@
-import time, os, json, sqlite3, threading, secrets, re, statistics
+import time, os, json, threading, secrets, re, statistics
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Depends, Request, Response, APIRouter
@@ -13,16 +13,10 @@ import desk_auth
 from datetime import date
 
 lock = threading.RLock()
-db = sqlite3.connect(os.getenv("DB", "desk.db"), check_same_thread=False)
-db.executescript("""
-CREATE TABLE IF NOT EXISTS cases(id TEXT PRIMARY KEY, event TEXT UNIQUE, contact TEXT, content BLOB);
-CREATE TABLE IF NOT EXISTS blocked(contact TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS receipts(op TEXT PRIMARY KEY, payload BLOB);
-""")
-if "lookup" not in [row[1] for row in db.execute("pragma table_info(cases)")]:
-    db.execute("ALTER TABLE cases ADD COLUMN lookup TEXT")
-db.execute("CREATE INDEX IF NOT EXISTS cases_lookup ON cases(lookup)")
+from storage import Store, StorageUnavailable
 key = os.getenv("DATA_KEY")
+if not key and os.getenv("DATABASE_URL"):
+    raise RuntimeError("Keep your original DATA_KEY for PostgreSQL")
 if not key:
     file = Path("desk.key")
     if not file.exists():
@@ -31,6 +25,9 @@ if not key:
     key = file.read_bytes()
 cipher = Fernet(key)
 demo = os.getenv("DEMO", "true") == "true"
+if demo and os.getenv("DATABASE_URL"):
+    raise RuntimeError("Set DEMO=false for the PostgreSQL service")
+db = Store(cipher)
 interval = int(os.getenv("REMINDER_SECONDS", "1800"))
 
 
@@ -49,7 +46,7 @@ def load(id):
     return decode(row)
 
 
-# One process owns this SQLite DB. Keep only the queue projection in memory.
+# One process owns this case store. Keep only the queue projection in memory.
 # Never cache conversations, contact data, addresses or TMS credentials here.
 _queue = None
 
@@ -59,6 +56,8 @@ def projection(c):
         "id", "awb", "brand", "state", "reason", "lang", "created",
         "ended", "final", "answered", "voice", "source"
     ) if k in c}
+    if c["state"] == "Waiting" and not c.get("answered") and not c.get("silence_handled"):
+        row["next_tick"] = c.get("reminded", c["created"]) + interval
     return dict(row, contacted=bool(c["messages"]), unattended=unclaimed(c),
                 local=c["key"] == "local-example",
                 outcome={"action": c["outcome"]["action"]} if c.get("outcome") else None)
@@ -74,20 +73,29 @@ def queue_snapshot():
         return list(_queue.values())
 
 
-def save(c):
-    db.execute(
-        "insert into cases(id,event,contact,content,lookup) values(?,?,?,?,?) on conflict(id) do update set content=excluded.content",
-        (
-            c["id"],
-            c["event"],
-            c["contact"],
-            encrypt(c),
-            digest(digest(c["key"]) + c["awb"]),
-        ),
-    )
-    db.commit()
+def save_many(items):
+    global _queue
+    if not items:
+        return
+    values = ",".join(["(?,?,?,?,?)"] * len(items))
+    args = []
+    for c in items:
+        args.extend((c["id"], c["event"], c["contact"], encrypt(c),
+                     digest(digest(c["key"]) + c["awb"])))
+    try:
+        db.execute("insert into cases(id,event,contact,content,lookup) values " + values +
+                   " on conflict(id) do update set content=excluded.content", tuple(args))
+        db.commit()
+    except StorageUnavailable:
+        _queue = None
+        raise
     if _queue is not None:
-        _queue[c["id"]] = projection(c)
+        for c in items:
+            _queue[c["id"]] = projection(c)
+
+
+def save(c):
+    save_many([c])
 
 
 def event(c, label):
@@ -115,38 +123,72 @@ def start(row, key="", source="desk"):
         old = db.execute("select content from cases where event=?", (uid,)).fetchone()
         if old:
             return decode(old)
-        customer = row.get("customer") or {}
-        contact = digest(
-            tenant
-            + (re.sub(r"\D", "", customer.get("phone") or "")[-10:] or row["awb"])
-        )
-        lang = customer.get("preferred_language")
-        c = dict(
-            id=secrets.token_urlsafe(24),
-            event=uid,
-            contact=contact,
-            key=key,
-            source=source,
-            voice_match=voice.match(customer.get("phone")),
-            city=(row.get("address") or {}).get("city", ""),
-            awb=row["awb"],
-            ndr=row["ndr_id"],
-            brand=row["brand"],
-            reason=row["reason_code"],
-            lang=lang if lang in agent.langs else "hi",
-            state="Waiting",
-            messages=[],
-            events=[],
-            created=time.time(),
-            outcome=None,
-        )
-        event(c, "NDR received")
-        if db.execute("select 1 from blocked where contact=?", (contact,)).fetchone():
-            c["state"] = "Opted out"
-        else:
-            add(c, agent.opening(c))
+        c = new_case(row, key, source, tenant, uid)
+        blocked = db.execute("select 1 from blocked where contact=?", (c["contact"],)).fetchone()
+        open_case(c, blocked)
         save(c)
         return c
+
+
+def new_case(row, key, source, tenant, uid):
+    customer = row.get("customer") or {}
+    contact = digest(
+        tenant
+        + (re.sub(r"\D", "", customer.get("phone") or "")[-10:] or row["awb"])
+    )
+    lang = customer.get("preferred_language")
+    c = dict(
+        id=secrets.token_urlsafe(24),
+        event=uid,
+        contact=contact,
+        key=key,
+        source=source,
+        voice_match=voice.match(customer.get("phone")),
+        city=(row.get("address") or {}).get("city", ""),
+        awb=row["awb"],
+        ndr=row["ndr_id"],
+        brand=row["brand"],
+        reason=row["reason_code"],
+        lang=lang if lang in agent.langs else "hi",
+        state="Waiting",
+        messages=[],
+        events=[],
+        created=time.time(),
+        outcome=None,
+    )
+    return c
+
+
+def open_case(c, blocked):
+    event(c, "NDR received")
+    if blocked:
+        c["state"] = "Opted out"
+    else:
+        add(c, agent.opening(c))
+
+
+def ingest_page(rows, key):
+    # Skip known NDRs without overwriting local resolutions on a new poll.
+    if not rows:
+        return
+    tenant = digest(key)
+    incoming = {digest(tenant + r["ndr_id"]): r for r in rows}
+    with lock:
+        marks = ",".join("?" for _ in incoming)
+        existing = db.execute("select event from cases where event in (" + marks + ")",
+                              tuple(incoming)).fetchall()
+        for (uid,) in existing:
+            incoming.pop(uid, None)
+        if not incoming:
+            return
+        items = [new_case(row,key,"desk",tenant,uid) for uid,row in incoming.items()]
+        contacts = tuple(c["contact"] for c in items)
+        marks = ",".join("?" for _ in contacts)
+        blocked = {r[0] for r in db.execute(
+            "select contact from blocked where contact in (" + marks + ")", contacts)}
+        for c in items:
+            open_case(c, c["contact"] in blocked)
+        save_many(items)
 
 
 def commit(c):
@@ -155,7 +197,7 @@ def commit(c):
     op = digest(c["event"] + json.dumps(w, sort_keys=True))
     stop = a == "opt_out"
     if stop:
-        db.execute("insert or ignore into blocked values(?)", (c["contact"],))
+        db.execute("insert into blocked values(?) on conflict do nothing", (c["contact"],))
         for row in db.execute(
             "select content from cases where contact=? and id<>?",
             (c["contact"], c["id"]),
@@ -175,7 +217,7 @@ def commit(c):
         if not stop:
             add(c, agent.say(c, "ops"))
     else:
-        db.execute("insert or ignore into receipts values(?,?)", (op, encrypt(w)))
+        db.execute("insert into receipts values(?,?) on conflict do nothing", (op, encrypt(w)))
         c["outcome"] = c.pop("write")
         c["state"] = "Opted out" if stop else "Resolved"
         c["ended"] = time.time()
@@ -291,18 +333,24 @@ def voice_fallback(case_id):
 
 def timer(stop):
     while not stop.wait(5):
-        due = []
-        with lock:
-            for row in db.execute("select content from cases").fetchall():
-                c = decode(row)
-                if tick(c, time.time()):
-                    save(c)
-                    if voice.eligible(c):
-                        due.append(c["id"])
-        for case_id in due:
-            if stop.is_set():
-                return
-            voice_fallback(case_id)
+        try:
+            with lock:
+                now = time.time()
+                ids = [row["id"] for row in queue_snapshot() if row.get("next_tick", float("inf")) <= now]
+            for i in range(0, len(ids), 50):
+                if stop.is_set():
+                    return
+                batch = ids[i:i+50]
+                with lock:
+                    marks = ",".join("?" for _ in batch)
+                    rows = db.execute("select content from cases where id in (" + marks + ")", tuple(batch))
+                    changed = [c for c in map(decode, rows) if tick(c, time.time())]
+                    save_many(changed)
+                for c in changed:
+                    if not stop.is_set() and voice.eligible(c):
+                        voice_fallback(c["id"])
+        except StorageUnavailable:
+            print("Storage unavailable. Reminder check will retry.")
 
 
 feed_status = {
@@ -322,12 +370,11 @@ def poll(stop):
                 if stop.is_set():
                     return
                 feed_status["pages"] += 1
-                for row in rows:
-                    start(row, key)
+                ingest_page(rows, key)
                 if stop.wait(2.6):
                     return
             feed_status.update(status="Synced")
-        except (Failure, ValueError, KeyError, TypeError):
+        except (Failure, StorageUnavailable, ValueError, KeyError, TypeError):
             feed_status.update(status="Retry pending")
             print("Feed unavailable. Check TMS configuration.")
         stop.wait(180)
@@ -384,6 +431,11 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 @app.exception_handler(RequestValidationError)
 async def invalid(req, exc):
     return JSONResponse({"detail": "Invalid input"}, 422)
+
+
+@app.exception_handler(StorageUnavailable)
+async def storage_unavailable(request: Request, exc):
+    return JSONResponse({"detail":"Storage unavailable. Try again later."}, 503)
 
 
 @app.exception_handler(Failure)
@@ -596,6 +648,7 @@ def health():
         if demo
         else "remote",
         "evaluation_enabled": eval_enabled,
+        "storage": "postgresql" if db.pg else "sqlite",
         "public_demo": public_demo(),
         "feed_status": feed_status["status"],
     }

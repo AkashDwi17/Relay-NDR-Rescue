@@ -4,17 +4,17 @@
 
 A FastAPI service polls the Dellivery v1.1 sandbox, opens a multilingual web conversation, verifies customer changes and writes them back to the TMS. React provides the chat, recovery queue, administration overview and isolated Judge lab. Python 3.12 is recommended. The built UI is included.
 
-## Test logins · start here
+## Test logins and live access
 
-**No email or password required for any of the three demo roles.** Open the [live app](https://relay-ndr-rescue.onrender.com/) in a fresh browser window. Pick a demo button on the left or use a direct link below. On mobile the demo buttons come first.
+[Open Relay](https://relay-ndr-rescue.onrender.com/). Select the assigned role and sign in. Staff credentials stay private. The automated evaluator can use both endpoints below with its own sandbox key without a staff session.
 
-| Open | Quick check |
-|---|---|
-| [Try Judge](https://relay-ndr-rescue.onrender.com/?demo=judge) | Click the suggested Hindi reply and then confirm. Inspect the simulated JSON. |
-| [Try Operations](https://relay-ndr-rescue.onrender.com/?demo=operations) | Select DEMO-101, open Customer chat, send “pay online” and confirm. Watch the timeline. Try takeover on another case. |
-| [Try Admin](https://relay-ndr-rescue.onrender.com/?demo=admin) | In the same browser, check the resolution count. Use Reset demo to restore the examples. |
+## Persistent case storage
 
-Use fictional details only. These three walkthroughs are isolated simulations. Staff sign-in opens the protected desk. The evaluator uses the two original POST endpoints with its own sandbox key and does not need staff credentials. Set PUBLIC_DEMO=true to enable the walkthrough and ENABLE_EVAL=true separately for automated tests.
+1. Before redeploying, save any accessible database backup. The open feed cannot reconstruct lost conversations or opt-outs.
+2. Use a dedicated PostgreSQL database. In the Render service environment, set DATABASE_URL to its complete TLS URL, REQUIRE_POSTGRES=true, DEMO=false, LOCAL_REHEARSAL=false, SEED_DEMO=false and PUBLIC_DEMO=false. Keep the original DATA_KEY, RELAY_ACCOUNTS_B64 and TMS_API_KEY. Store secrets outside Git.
+3. Run one instance and one worker. Check /health for storage=postgresql, mode=remote and evaluation_enabled=true. Missing required storage or an incorrect encryption key prevents startup.
+4. Verify a resolved sandbox AWB with the Resolved filter after restarting. Previously stored cases remain even when the feed returns only open shipments. Switching to an empty database starts a new history. No existing SQLite files are imported automatically.
+5. Accounts and sessions still use AUTH_DB. On an ephemeral host restore accounts from RELAY_ACCOUNTS_B64 at boot. Users may need to sign in again.
 
 ## Private staff accounts
 
@@ -35,7 +35,7 @@ Use separate browser profiles or sign out between roles. Customer links and the 
 | Area | Implemented and checked | Remaining validation |
 |---|---|---|
 | M1 | [Discovery note](docs/discovery.md) and success targets | Confirm operational baselines in a rollout |
-| M2, M4 | Official sandbox, paging, retries, rate limits, idempotency, SQLite timeline | Re-run both hooks on the deployed host |
+| M2, M4 | Official sandbox, paging, retries, rate limits, idempotency, encrypted case timeline | Re-run both hooks on the deployed host |
 | M3 | Four language variants, slot, address, landmark, prepaid, RTO, one reminder | Hidden conversations and actual delivery outcomes |
 | M5 | Desk filters, takeover, resolution metrics, role-specific views | Hosted incognito and restart checks |
 | M6 | Allowlisted model input, restricted offers, opt-out, access controls | Check host logging and secret handling |
@@ -43,6 +43,8 @@ Use separate browser profiles or sign out between roles. Customer links and the 
 | Bonus | Hindi and Tamil script, TMS PIN lookup, single outbound voice notification | Twilio adapter tested with mocked provider responses. A real call requires credentials and consent. |
 
 ## AI usage log
+
+AI assistance also covered the PostgreSQL storage adapter, deployment documentation and restart tests.
 
 | Work | AI assistance | Validation and limits |
 |---|---|---|
@@ -56,7 +58,7 @@ Use Customer chat to reply to a shipment. Desk messages are staff replies. A cus
 
 The Judge lab uses fictional local data. Follow the suggested messages to compare the scenario goal with the result and inspect the simulated JSON. A custom conversation is ungraded. No live voice, model or TMS call runs in this lab.
 
-The single backend process keeps a summary of queue rows in memory after first read. SQLite remains the source of truth. Use a persistent volume mounted at /data for durable case history and suppression records. Keep the same DATA_KEY. A login snapshot only restores staff accounts. For a host without a shell, create local test accounts and run `python desk_auth.py export | Set-Clipboard` in PowerShell. Paste privately into the host secret RELAY_ACCOUNTS_B64. Never commit this value.
+The single backend process keeps a summary of queue rows in memory after first read. PostgreSQL holds deployed cases. SQLite remains available locally. Keep the same DATA_KEY. A login snapshot only restores staff accounts. For a host without a shell, create local test accounts and run `python desk_auth.py export | Set-Clipboard` in PowerShell. Paste privately into the host secret RELAY_ACCOUNTS_B64. Never commit this value.
 
 Check /health for remote mode, evaluation_enabled and feed_status. Then run `python official.py verify https://relay-ndr-rescue.onrender.com` only if this is your deployed app. It provisions an isolated sandbox tenant and performs a real sandbox reattempt with duplicate confirmation.
 
@@ -120,9 +122,9 @@ git commit -m "Implement Dellivery NDR rescue pilot"
 gh repo create Relay-NDR-Rescue --public --source=. --remote=origin --push
 ~~~
 
-1. Connect this repository to a Docker web host with HTTPS, persistent writable storage mounted at /data for uid 1000 and shell access. Use the included Dockerfile, one instance, one worker, health path /health. Mount storage before starting.
-2. Set DEMO=false, SEED_DEMO=false, ENABLE_EVAL=true, LOCAL_REHEARSAL=false, TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net. Store TMS_API_KEY privately using the contents of sandbox.key or a separate newly provisioned tenant. A fresh tenant avoids reusing previous demo shipments. Generate a fresh DATA_KEY locally with the following command and store it as a persistent host secret. Never rotate it without a data migration. Set optional Gemini and cost variables as needed. Docker sets AUTH_DB, DB and COOKIE_SECURE. Do not run official.py as the Docker start command.
-3. Deploy. In the host shell run python desk_auth.py create admin, then repeat for operations and judge with separate emails. Share only dedicated test credentials through private submission fields. Disable request body and access logging at the proxy. Do not cache chat or API paths.
+1. Connect this repository to a Docker web host with HTTPS and the PostgreSQL settings above. Use the included Dockerfile, one instance, one worker, health path /health.
+2. Set DEMO=false, SEED_DEMO=false, ENABLE_EVAL=true, LOCAL_REHEARSAL=false, TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net. Store TMS_API_KEY privately using the contents of sandbox.key or a separate newly provisioned tenant. A fresh tenant avoids reusing previous demo shipments. Only for an empty new installation, generate a fresh DATA_KEY locally with the following command and store it as a persistent host secret. Never rotate it without a data migration. Set optional Gemini and cost variables as needed. Docker sets AUTH_DB, DB and COOKIE_SECURE. Do not run official.py as the Docker start command.
+3. Deploy with the account snapshot above or use a persistent AUTH_DB. To provision new accounts in the host shell run python desk_auth.py create admin, then repeat for operations and judge with separate emails. Share only dedicated test credentials through private submission fields. Disable request body and access logging at the proxy. Do not cache chat or API paths.
 4. From your Windows project run .\.venv\Scripts\python.exe official.py verify https://YOUR-OWN-APP-HOST with your real URL. This sends a disposable sandbox key to that host. Verify all roles in separate browser profiles, human takeover and persistence after a restart. Submit public repo and HTTPS app URLs. Disable ENABLE_EVAL when judging ends.
 
 ~~~powershell

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 os.environ.update(
     TMS_BASE_URL="http://127.0.0.1:8090",
+    DATABASE_URL="", REQUIRE_POSTGRES="false", RELAY_ACCOUNTS_B64="", VOICE_MODE="off",
     DB=":memory:",
     DEMO="true",
     ENABLE_EVAL="true",
@@ -78,6 +79,31 @@ class Tests(unittest.TestCase):
 
     def receipts(self):
         return sandbox.get("/receipts", headers={"X-API-Key": self.key}).json()
+
+    def test_closed_case_survives_poll_and_cache_reload(self):
+        row = dict(mock_tms.rows[0], ndr_id="retained", awb="retained")
+        other = dict(row, ndr_id="open", awb="open")
+        main.ingest_page([row,other], self.key)
+        c = main.start(row,self.key)
+        with patch.object(main.TMS, "write") as write:
+            main.deliver(c["id"], "pay online")
+            main.deliver(c["id"], "yes")
+            main.ingest_page([other], self.key)
+            main.ingest_page([row,other], self.key)
+            main._queue = None
+            saved = [r for r in main.queue_snapshot() if r["id"] == c["id"]]
+            self.assertEqual([r["state"] for r in saved], ["Resolved"])
+            write.assert_called_once()
+
+    def test_postgres_required(self):
+        with patch.dict(os.environ, DATABASE_URL="", REQUIRE_POSTGRES="true"):
+            with self.assertRaisesRegex(RuntimeError, "DATABASE_URL missing"):
+                main.Store(main.cipher)
+
+    def test_postgres_requires_remote_tls(self):
+        with patch.dict(os.environ, DATABASE_URL="postgresql://example.org/db?sslmode=disable"):
+            with self.assertRaisesRegex(RuntimeError, "sslmode"):
+                main.Store(main.cipher)
 
     def test_evaluation_tenant_isolation(self):
         foreign = api.post(
