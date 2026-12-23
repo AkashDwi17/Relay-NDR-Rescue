@@ -685,3 +685,36 @@ td:first-child {
 .quick {display:flex;gap:10px;padding:10px 16px 0}
 .quick button {flex:1;justify-content:center;min-height:40px}
 .quick button + button {background:#eef4f4;color:#174e49}
+
+.entry.withDemo {
+  grid-template-columns:minmax(0,430px) minmax(0,425px);
+  justify-content:center;
+  gap:clamp(28px,6vw,90px);
+  padding:32px;
+}
+.demoChoices {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:12px;
+  margin:0;
+  width:100%;
+  color:#13273b;
+}
+.demoChoices .eyebrow {font-size:12px;letter-spacing:1.6px;font-weight:750;color:#096658}
+.demoChoices h2 {font-size:clamp(28px,3vw,38px);letter-spacing:-1px;margin:0;line-height:1.1}
+.demoChoices p {font-size:16px;line-height:1.5;color:#43596b;margin:0 0 10px}
+.demoChoices a {border:1px solid #c6ddd9;border-radius:14px;padding:17px 20px;justify-content:space-between;font-size:17px}
+.demoChoices a:first-of-type {background:#08665c;color:white;border-color:#08665c}
+.demoChoices a:hover,.demoChoices a:focus-visible {outline:3px solid #5fbdae}
+.demoChoices small {font-size:14px;font-weight:400;line-height:1.4;margin-top:5px;color:#455d6c}
+.demoChoices a:first-of-type small {color:#dbfff8}
+.demoChoices svg {flex-shrink:0}
+.demoNav {display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#e1f2ed;border-radius:12px;padding:10px 14px;margin-bottom:16px}
+.demoNav strong {color:#155950;margin-right:auto}
+.demoNav a,.demoNav button {border-radius:7px;padding:8px 10px;font-size:13px}
+.demoNav a[aria-current] {background:#13273b;color:white}
+@media(max-width:800px){
+ .entry.withDemo {grid-template-columns:minmax(0,430px);padding:26px 16px}
+ .demoNav strong {flex-basis:100%}
+}

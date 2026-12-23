@@ -4,7 +4,19 @@
 
 A FastAPI service polls the Dellivery v1.1 sandbox, opens a multilingual web conversation, verifies customer changes and writes them back to the TMS. React provides the chat, recovery queue, administration overview and isolated Judge lab. Python 3.12 is recommended. The built UI is included.
 
-## Test logins
+## Test logins · start here
+
+**No email or password required for any of the three demo roles.** Open the [live app](https://relay-ndr-rescue.onrender.com/) in a fresh browser window. Pick a demo button on the left or use a direct link below. On mobile the demo buttons come first.
+
+| Open | Quick check |
+|---|---|
+| [Try Judge](https://relay-ndr-rescue.onrender.com/?demo=judge) | Click the suggested Hindi reply and then confirm. Inspect the simulated JSON. |
+| [Try Operations](https://relay-ndr-rescue.onrender.com/?demo=operations) | Select DEMO-101, open Customer chat, send “pay online” and confirm. Watch the timeline. Try takeover on another case. |
+| [Try Admin](https://relay-ndr-rescue.onrender.com/?demo=admin) | In the same browser, check the resolution count. Use Reset demo to restore the examples. |
+
+Use fictional details only. These three walkthroughs are isolated simulations. Staff sign-in opens the protected desk. The evaluator uses the two original POST endpoints with its own sandbox key and does not need staff credentials. Set PUBLIC_DEMO=true to enable the walkthrough and ENABLE_EVAL=true separately for automated tests.
+
+## Private staff accounts
 
 Open the app root in an incognito window and select the role matching the account. The following are recommended **test identities to provision** with the three create commands below. No accounts are preloaded. Use a unique 15+ character password for each, transmit credentials privately to reviewers and revoke them after judging.
 
@@ -36,7 +48,7 @@ Use separate browser profiles or sign out between roles. Customer links and the 
 |---|---|---|
 | Implementation | ChatGPT/Codex assisted with Python orchestration, TMS adapter, role-specific React UI and documentation. | Regression tests, browser role flows and sandbox reads after writes. Review generated changes before release. |
 | Runtime | Optional Gemini classifies uncertain allowlisted keywords. Local language rules and trigram matching handle other turns. | The model cannot directly invoke the TMS. Responses use local templates and changes require confirmation except STOP. |
-| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 52 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 57 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
 
 ## Dashboard checks
 

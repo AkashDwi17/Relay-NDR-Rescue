@@ -1,7 +1,7 @@
 import time, os, json, sqlite3, threading, secrets, re, statistics
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, Depends, Request
+from fastapi import FastAPI, HTTPException, Depends, Request, Response, APIRouter
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
@@ -596,6 +596,7 @@ def health():
         if demo
         else "remote",
         "evaluation_enabled": eval_enabled,
+        "public_demo": public_demo(),
         "feed_status": feed_status["status"],
     }
 
@@ -613,12 +614,16 @@ def cases(user=Depends(desk_auth.identity)):
                 os.getenv("LOCAL_REHEARSAL") == "true" and not c["local"]
             )
         ]
+    return dashboard(cs, user)
+
+
+def dashboard(cs, user, preview=False):
     durations = [
         c["ended"] - c["created"]
         for c in cs
         if c.get("ended") and c["state"] == "Resolved"
     ]
-    cost = None if user["role"] == "judge" else os.getenv("PILOT_COST_INR")
+    cost = None if preview or user["role"] == "judge" else os.getenv("PILOT_COST_INR")
     recovered = sum(
         (c["outcome"] or {}).get("action") in ["reattempt", "prepaid", "address_update"]
         for c in cs
@@ -655,6 +660,10 @@ def detail(id: str, user=Depends(desk_auth.identity)):
             c = load(id)
     if c.get("source") == "evaluation":
         raise HTTPException(404, "Unknown case")
+    return case_view(c)
+
+
+def case_view(c):
     c["unclaimed"] = unclaimed(c)
     c["proposal"] = (c.get("pending") or {}).get("action") if c["state"] == "Waiting" else None
     c.setdefault("final", None)
@@ -685,45 +694,49 @@ def manage(id: str, action: str, body: Text, user=Depends(desk_auth.identity)):
         c = load(id)
         if c.get("source") == "evaluation":
             raise HTTPException(404, "Unknown case")
-        if action == "take" and c["state"] == "Waiting":
-            c["state"] = "Human"
-            c.pop("pending", None)
-            c.pop("draft", None)
-            c["desk_owned"] = True
-            event(c, "Desk took over")
-        elif action == "release" and c["state"] == "Human":
-            c["state"] = "Waiting"
-            if "reminded" in c:
-                c["silence_handled"] = True
-            c.pop("desk_owned", None)
-            c.pop("last", None)
-            event(c, "Automation resumed")
-        elif action == "reply" and c["state"] == "Human":
-            if agent.restricted_offer(body.text) or re.search("free|मुफ्त|இலவச", body.text, re.I):
-                raise HTTPException(400, "Offer restricted")
-            c["desk_owned"] = True
-            add(c, body.text, "Desk")
-        elif action == "retry" and c["state"] in ["Review", "Syncing"]:
-            w = c["write"]
-            if w["action"] == "reattempt" and not agent.valid(
-                date.fromisoformat(w["date"]), agent.today()
-            ):
-                raise HTTPException(
-                    409, "Slot expired. Reconcile with courier before rescheduling."
-                )
-            commit(c)
-        elif (
-            action in ("delivered", "returned")
-            and c["state"] == "Resolved"
-            and not c.get("final")
-            and c["outcome"]["action"] != "rto"
-        ):
-            c["final"] = action
-            event(c, "Desk verified courier result · " + action)
-        else:
-            raise HTTPException(409, "Action unavailable")
+        desk_action(c, action, body, allow_retry=True)
         save(c)
         return {"state": c["state"]}
+
+
+def desk_action(c, action, body, allow_retry=False):
+    if action == "take" and c["state"] == "Waiting":
+        c["state"] = "Human"
+        c.pop("pending", None)
+        c.pop("draft", None)
+        c["desk_owned"] = True
+        event(c, "Desk took over")
+    elif action == "release" and c["state"] == "Human":
+        c["state"] = "Waiting"
+        if "reminded" in c:
+            c["silence_handled"] = True
+        c.pop("desk_owned", None)
+        c.pop("last", None)
+        event(c, "Automation resumed")
+    elif action == "reply" and c["state"] == "Human":
+        if agent.restricted_offer(body.text) or re.search("free|मुफ्त|இலவச", body.text, re.I):
+            raise HTTPException(400, "Offer restricted")
+        c["desk_owned"] = True
+        add(c, body.text, "Desk")
+    elif action == "retry" and allow_retry and c["state"] in ["Review", "Syncing"]:
+        w = c["write"]
+        if w["action"] == "reattempt" and not agent.valid(
+            date.fromisoformat(w["date"]), agent.today()
+        ):
+            raise HTTPException(
+                409, "Slot expired. Reconcile with courier before rescheduling."
+            )
+        commit(c)
+    elif (
+        action in ("delivered", "returned")
+        and c["state"] == "Resolved"
+        and not c.get("final")
+        and c["outcome"]["action"] != "rto"
+    ):
+        c["final"] = action
+        event(c, "Desk verified courier result · " + action)
+    else:
+        raise HTTPException(409, "Action unavailable")
 
 
 class CustomerText(Text):
@@ -765,24 +778,34 @@ def choose_language(id: str, body: LanguageChoice):
             "select 1 from blocked where contact=?", (c["contact"],)
         ).fetchone():
             raise HTTPException(409, "Chat is no longer active")
-        lang = body.language
-        if lang != "auto" and lang not in choices(c):
-            raise HTTPException(422, "Unsupported language")
-        if lang != c.get("reply_language", "auto"):
-            if lang == "auto":
-                c.pop("reply_language", None)
-            else:
-                c["reply_language"] = c["lang"] = lang
-                localize_prompt(c)
-            event(c, "Customer selected language · " + lang.upper())
+        if set_language(c, body):
             save(c)
-        return {"language": lang}
+        return {"language": body.language}
+
+
+def set_language(c, body):
+    lang = body.language
+    if lang != "auto" and lang not in choices(c):
+        raise HTTPException(422, "Unsupported language")
+    if lang != c.get("reply_language", "auto"):
+        if lang == "auto":
+            c.pop("reply_language", None)
+        else:
+            c["reply_language"] = c["lang"] = lang
+            localize_prompt(c)
+        event(c, "Customer selected language · " + lang.upper())
+        return True
+    return False
 
 
 @app.get("/api/chat/{id}")
 def chat(id: str):
     with lock:
         c = load(id)
+    return chat_view(c)
+
+
+def chat_view(c):
     history = [dict(m, text=m.get("display", m["text"])) for m in c["messages"]]
     return dict(brand=c["brand"], state=c["state"], messages=history, awb=c["awb"],
                 confirming=bool(c.get("pending")) and c["state"] == "Waiting",
@@ -800,3 +823,168 @@ def index():
 
 
 app.mount("/static", StaticFiles(directory="static"))
+
+# Public walkthrough. No staff identity, case lookup, model, TMS key or voice provider.
+from collections import OrderedDict
+from copy import deepcopy
+
+
+def public_demo():
+    return os.getenv("PUBLIC_DEMO", "false").lower() == "true"
+
+
+def require_preview(request: Request):
+    if not public_demo() or request.headers.get("X-Relay") != "desk":
+        raise HTTPException(404, "Demo unavailable")
+
+
+preview = APIRouter(prefix="/api/preview", dependencies=[Depends(require_preview)])
+visitors = OrderedDict()
+preview_lock = threading.RLock()
+preview_ttl = 1800
+
+
+def synthetic_turn(c, text):
+    add(c, text, "Customer")
+    c["answered"] = True
+    reply = agent.turn(c, text, lambda pin: pin != "999999")
+    if c.get("write"):
+        c["outcome"] = c.pop("write")
+        stopped = c["outcome"]["action"] == "opt_out"
+        c["state"] = "Opted out" if stopped else "Resolved"
+        c["ended"] = time.time()
+        event(c, "Simulated write · " + c["outcome"]["action"])
+        reply = agent.say(c, "opt_out" if stopped else "done")
+    elif c.get("pending"):
+        event(c, "Awaiting confirmation · " + c["pending"]["action"])
+    add(c, reply)
+
+
+def fiction():
+    rows = {}
+    for i, (reason, lang) in enumerate([
+        ("CUSTOMER_NOT_REACHABLE", "hi"), ("ADDRESS_ISSUE", "en"),
+        ("COD_NOT_READY", "ta"), ("CUSTOMER_REFUSED", "hinglish"),
+        ("FUTURE_DELIVERY_REQUESTED", "en"), ("COD_NOT_READY", "en"),
+        ("CUSTOMER_REFUSED", "en"), ("CUSTOMER_NOT_REACHABLE", "en"),
+    ]):
+        key = f"example-{i+1}"
+        c = dict(id=key, awb=f"DEMO-{101+i}", brand=["Demo Store", "Sample Home"][i%2],
+                 created=time.time(), messages=[], events=[], state="Waiting",
+                 lang=lang, reason=reason, sandbox_demo=True, outcome=None, final=None)
+        event(c, "Simulated NDR")
+        add(c, agent.opening(c))
+        if i in (5,6):
+            synthetic_turn(c, "pay online" if i==5 else "return it")
+            synthetic_turn(c, "yes")
+            if i==5 and c["state"]=="Resolved":
+                c["final"]="delivered"
+                event(c,"Simulated courier delivery")
+        if i==7:
+            desk_action(c,"take",Text(text="take"))
+        rows[key]=c
+    return rows
+
+
+def visitor(request: Request, response: Response, reset=False):
+    # Called under preview_lock. Only server-generated cookies identify a workspace.
+    now = time.monotonic()
+    while visitors and next(iter(visitors.values()))[0] <= now:
+        visitors.popitem(last=False)
+    token = request.cookies.get("relay_preview")
+    old = visitors.pop(token, None)
+    if old is None:
+        token = secrets.token_urlsafe(32)
+    rows = fiction() if reset or old is None else old[1]
+    visitors[token] = (now + preview_ttl, rows)
+    while len(visitors) > 100:
+        visitors.popitem(last=False)
+    response.set_cookie("relay_preview", token, path="/api/preview", httponly=True,
+                        secure=os.getenv("COOKIE_SECURE") == "true", samesite="lax", max_age=preview_ttl)
+    return rows
+
+
+def fixture(request, response, id):
+    c = visitor(request, response).get(id)
+    if not c:
+        raise HTTPException(404, "Unknown demo shipment")
+    return c
+
+
+@preview.get("/{role}/cases")
+def preview_cases(role: str, request: Request, response: Response):
+    if role not in ("admin", "operations", "judge"):
+        raise HTTPException(404)
+    with preview_lock:
+        rows = [] if role == "judge" else deepcopy(list(visitor(request,response).values()))
+    for c in rows:
+        c["unattended"] = False
+    data = dashboard(rows, {"role":role,"email":"preview@example.invalid"}, preview=True)
+    data.update(demo=True, rehearsal=False)
+    if data["overview"]:
+        data["overview"].update(feed={"status":"Simulation","pages":1},tms="Fictional data",
+                                voice_mode="off",brands_config={})
+    return data
+
+
+@preview.post("/judge/replay")
+def preview_replay(body: Replay):
+    return replay(body, {"role":"judge"})
+
+
+@preview.post("/reset")
+def preview_reset(request: Request, response: Response):
+    with preview_lock:
+        visitor(request,response,True)
+    return {"reset":True}
+
+
+@preview.get("/cases/{id}")
+def preview_case(id: str, request: Request, response: Response):
+    with preview_lock:
+        return case_view(deepcopy(fixture(request,response,id)))
+
+
+@preview.post("/cases/{id}/{action}")
+def preview_manage(id: str, action: str, body: Text, request: Request, response: Response):
+    with preview_lock:
+        c = fixture(request,response,id)
+        if len(c["events"]) >= 120:
+            raise HTTPException(409, "Reset the demo to continue")
+        desk_action(c,action,body)
+        return {"state":c["state"]}
+
+
+@preview.get("/chat/{id}")
+def preview_chat(id: str, request: Request, response: Response):
+    with preview_lock:
+        return chat_view(deepcopy(fixture(request,response,id)))
+
+
+@preview.post("/chat/{id}/language")
+def preview_language(id: str, body: LanguageChoice, request: Request, response: Response):
+    with preview_lock:
+        c = fixture(request,response,id)
+        if c["state"] not in ("Waiting","Human") or len(c["events"]) >= 120:
+            raise HTTPException(409,"Reset the demo to continue")
+        set_language(c, body)
+        return {"language":body.language}
+
+
+@preview.post("/chat/{id}")
+def preview_reply(id: str, body: CustomerText, request: Request, response: Response):
+    with preview_lock:
+        c = fixture(request,response,id)
+        if c["state"]=="Opted out":
+            return {"messages":[]}
+        n = len(c["messages"])
+        if not agent.is_stop(body.text):
+            if c["state"] not in ("Waiting","Human") or len(c["events"]) >= 120:
+                raise HTTPException(409,"Reset the demo to continue")
+            if body.seen_messages is not None and body.seen_messages != n:
+                raise HTTPException(409,"Review the latest message before replying")
+        synthetic_turn(c,body.text)
+        return {"messages":messages(c,n)}
+
+
+app.include_router(preview)

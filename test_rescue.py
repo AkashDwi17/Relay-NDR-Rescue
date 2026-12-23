@@ -668,3 +668,63 @@ class AccountTests(unittest.TestCase):
                 {"Authorization": "Bearer example", "Idempotency-Key": "stable"},
             )
             self.assertEqual(send.call_args.kwargs["json"], {"mode": "prepaid"})
+
+
+class PublicDemoTests(unittest.TestCase):
+    prefix = "/api/preview/"
+
+    def visitor(self):
+        return TestClient(main.app, base_url="https://testserver", headers={"X-Relay":"desk"})
+
+    def setUp(self):
+        flag = patch.dict(os.environ, PUBLIC_DEMO="true")
+        flag.start()
+        self.addCleanup(flag.stop)
+        self.client = self.visitor()
+
+    def test_flag_and_header(self):
+        with patch.dict(os.environ, PUBLIC_DEMO="false"):
+            self.assertEqual(self.client.get(self.prefix+"admin/cases").status_code,404)
+        self.assertEqual(api.get(self.prefix+"admin/cases").status_code,404)
+        self.assertTrue(self.client.get("/health").json()["public_demo"])
+
+    def test_no_staff_session(self):
+        for role in ["admin","operations","judge"]:
+            data=self.client.get(self.prefix+role+"/cases").json()
+            self.assertEqual(data["user"]["role"],role)
+            self.assertTrue(all(r["id"].startswith("example-") for r in data["rows"]))
+            self.assertEqual(self.client.get("/api/cases").status_code,401)
+        self.assertEqual(self.client.get(self.prefix+"cases/real-id").status_code,404)
+        self.assertEqual(self.client.post(self.prefix+"cases/example-1/retry",json={"text":"retry"}).status_code,409)
+
+    def test_visitor_isolation_and_reset(self):
+        url=self.prefix+"cases/example-1"
+        self.client.post(url+"/take",json={"text":"take"}).raise_for_status()
+        self.assertEqual(self.client.get(url).json()["state"],"Human")
+        self.assertEqual(self.visitor().get(url).json()["state"],"Waiting")
+        self.client.post(self.prefix+"reset").raise_for_status()
+        self.assertEqual(self.client.get(url).json()["state"],"Waiting")
+
+    def test_no_io(self):
+        with (patch("main.commit") as commit, patch("main.save") as save,
+              patch("main.load") as load, patch("tms.httpx.request") as remote,
+              patch("model.infer") as infer, patch("voice.send") as call):
+            url=self.prefix+"chat/example-1"
+            for text in ["pay online","yes"]:
+                self.client.post(url,json={"text":text}).raise_for_status()
+            self.assertEqual(self.client.get(self.prefix+"admin/cases").json()["resolved"],3)
+            self.assertEqual(self.client.post(self.prefix+"judge/replay",json={
+                "language":"en","reason":"CUSTOMER_NOT_REACHABLE","turns":["STOP"]
+            }).json()["state"],"Opted out")
+            for mock in [commit,save,load,remote,infer,call]:
+                mock.assert_not_called()
+
+    def test_preview_handoff_and_stop(self):
+        url=self.prefix+"chat/example-1"
+        self.client.post(url+"/language",json={"language":"ta"}).raise_for_status()
+        self.assertEqual(self.client.get(url).json()["lang"],"ta")
+        self.client.post(self.prefix+"cases/example-1/take",json={"text":"take"}).raise_for_status()
+        self.assertFalse(self.client.post(url,json={"text":"tomorrow"}).json()["messages"])
+        self.client.post(url,json={"text":"STOP"}).raise_for_status()
+        self.assertEqual(self.client.get(url).json()["state"],"Opted out")
+        self.assertFalse(self.client.post(url,json={"text":"yes"}).json()["messages"])

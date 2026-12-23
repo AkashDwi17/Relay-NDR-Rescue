@@ -34,7 +34,12 @@ const prompts = {
   ta: "செய்தியை எழுதுங்கள்",
   hinglish: "Message likhein",
 };
-const ticket = location.hash.slice(1);
+const previewRole = new URLSearchParams(location.search).get("demo");
+const preview = ["judge", "operations", "admin"].includes(previewRole);
+const ticket = /^[A-Za-z0-9_-]+$/.test(location.hash.slice(1))
+  ? location.hash.slice(1)
+  : "";
+const chatLink = (id) => (preview ? "/?demo=operations#" : "/#") + id;
 const reasons = {
   CUSTOMER_NOT_REACHABLE: "Unreachable",
   CUSTOMER_REFUSED: "Refused",
@@ -48,6 +53,8 @@ const time = (t) =>
     minute: "2-digit",
   });
 async function api(path, text) {
+  if (preview)
+    path = "preview/" + (path === "cases" ? previewRole + "/cases" : path);
   const res = await fetch("/api/" + path, {
     headers: {
       "X-Relay": "desk",
@@ -180,16 +187,24 @@ function Admin({ data, open }) {
           Customer replies by case<b>{o.replied}</b>
         </div>
         <p>
-          {o.unclaimed} timed out with no desk reply. A late customer message
-          restarts the bot. Reminder and handoff intervals are{" "}
-          {o.reminder_seconds}s each.
+          {preview ? (
+            "Use Operations to take over a fictional chat. Try the no-reply scenario in Judge."
+          ) : (
+            <>
+              {o.unclaimed} timed out with no desk reply. A late customer
+              message restarts the bot. Reminder and handoff intervals are{" "}
+              {o.reminder_seconds}s each.
+            </>
+          )}
         </p>
         {o.states.Human > 0 && (
           <button onClick={() => open("Human")}>Open human queue</button>
         )}
-        <button onClick={() => open("Review")}>
-          Review failed updates <ArrowUpRight size={16} />
-        </button>
+        {exceptions.length > 0 && (
+          <button onClick={() => open("Review")}>
+            Review failed updates <ArrowUpRight size={16} />
+          </button>
+        )}
       </div>
       <div className="board wide">
         <h3>
@@ -525,7 +540,43 @@ function Judge() {
   );
 }
 
+function DemoChoices() {
+  return (
+    <section className="demoChoices">
+      <div className="eyebrow">RELAY · INTERACTIVE DEMO</div>
+      <h2>Try the delivery desk</h2>
+      <p>
+        No password needed. Use fictional details only. These examples never
+        change a real shipment.
+      </p>
+      {[
+        ["judge", "Judge", "Chat with the agent and inspect the outcome."],
+        [
+          "operations",
+          "Operations",
+          "Open customer chat, take over and resume the bot.",
+        ],
+        ["admin", "Admin", "Review recovery rates and handoffs."],
+      ].map(([slug, role, description]) => (
+        <a key={slug} href={"/?demo=" + slug}>
+          <div>
+            <strong>Try {role}</strong>
+            <small>{description}</small>
+          </div>
+          <ArrowUpRight size={19} />
+        </a>
+      ))}
+    </section>
+  );
+}
 function Login() {
+  const [showDemo, enableDemo] = state(false);
+  effect(() => {
+    fetch("/health")
+      .then((r) => r.json())
+      .then((info) => enableDemo(info.public_demo === true))
+      .catch(() => {});
+  }, []);
   const [role, pickRole] = state("");
   const [error, warn] = state(""),
     [busy, setBusy] = state(false);
@@ -548,14 +599,15 @@ function Login() {
     }
   }
   return (
-    <div className="entry">
+    <div className={showDemo ? "entry withDemo" : "entry"}>
+      {showDemo && <DemoChoices />}
       <form className="access" onSubmit={login}>
         <div className="wordmark">
           <Truck size={28} />
           Relay
         </div>
         <div>
-          <h1>Sign in to the desk</h1>
+          <h1>{showDemo ? "Staff sign in" : "Sign in to the desk"}</h1>
           <p>Select the role assigned to your account.</p>
         </div>
         <label>
@@ -806,6 +858,12 @@ function App() {
             </select>
           </div>
         )}
+        {preview && (
+          <div className="deskHint">
+            Demo customer · Use fictional details only. No real shipments
+            change.
+          </div>
+        )}
         <Bubble c={c} customer={true} />
         {notice}
         {c.confirming && !msg && (
@@ -832,6 +890,16 @@ function App() {
       </main>
     ) : (
       notice || "Opening chat…"
+    );
+  if (!data && preview && error)
+    return (
+      <div className="entry">
+        <div className="access">
+          <h1>Demo unavailable</h1>
+          <p>{error}</p>
+          <a href="/">Back to the desk</a>
+        </div>
+      </div>
     );
   if (!data) return notice || "Connecting to desk…";
   const admin = data.user.role === "admin";
@@ -900,6 +968,10 @@ function App() {
           className="exit"
           onClick={async () => {
             try {
+              if (preview) {
+                location.assign("/");
+                return;
+              }
               await api("auth/logout", {});
               location.reload();
             } catch (e) {
@@ -907,10 +979,44 @@ function App() {
             }
           }}
         >
-          Sign out
+          {preview ? "Exit demo" : "Sign out"}
         </button>
       </header>
       <main>
+        {preview && (
+          <nav className="demoNav" aria-label="Demo roles">
+            <strong>Fictional shipments only</strong>
+            {["judge", "operations", "admin"].map((role) => (
+              <a
+                key={role}
+                aria-current={role === previewRole ? "page" : undefined}
+                href={"/?demo=" + role}
+              >
+                {roles[role]}
+              </a>
+            ))}
+            {!judge && (
+              <button
+                onClick={async () => {
+                  try {
+                    await api("reset", {});
+                    location.reload();
+                  } catch (e) {
+                    warn(e.message);
+                  }
+                }}
+              >
+                Reset demo
+              </button>
+            )}
+          </nav>
+        )}
+        {preview && !judge && (!admin || queue) && (
+          <p>
+            Choose a shipment and open Customer chat. Try “कल सुबह” or “pay
+            online”, then confirm. Use Take over to reply as staff.
+          </p>
+        )}
         <div className="heading">
           <div>
             <label>LAST MILE / NDR</label>
@@ -939,7 +1045,7 @@ function App() {
             pageRows.some((r) => r.id === c.id) &&
             !judge &&
             (!admin || queue) && (
-              <a href={"/#" + c.id} target="_blank" rel="noreferrer">
+              <a href={chatLink(c.id)} target="_blank" rel="noreferrer">
                 Customer chat <ExternalLink size={16} />
               </a>
             )}
@@ -1110,7 +1216,7 @@ function App() {
                             ? "No reply yet. A customer message will restart the bot. Sending a desk reply keeps you in control."
                             : "You control this chat. Select Resume bot before testing automation."}{" "}
                           <a
-                            href={"/#" + c.id}
+                            href={chatLink(c.id)}
                             target="_blank"
                             rel="noreferrer"
                           >
@@ -1126,7 +1232,7 @@ function App() {
                           {c.state} · {c.awb}
                           {!judge && (
                             <a
-                              href={"/#" + c.id}
+                              href={chatLink(c.id)}
                               target="_blank"
                               rel="noreferrer"
                             >

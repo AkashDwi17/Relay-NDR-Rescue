@@ -54,3 +54,10 @@ The first three tables live in DB, the other two in AUTH_DB. Back up persistent 
 ## Voice escalation
 
 The five-second scheduler transitions unanswered conversations to Human after one reminder and another interval. On that transition a desk-only eligibility check compares the selected AWB and tenant, consent and destination. Customer mode additionally matches a digest of the normalized customer number. Judge and external evaluation sessions cannot initiate a phone call. Under the conversation lock the worker reloads the case and checks suppression before persisting a reservation. Only then does it issue one Twilio POST with a generic script. This favors missing a call over duplicating one after an ambiguous failure. A crash after reservation requires manual review. The status indicates API acceptance, not whether the person picked up. This pilot supports a single explicitly authorized destination and shipment at a time. A wider rollout needs a consent registry, calling hours, signed status callbacks and cross-case frequency caps.
+
+
+## Public walkthrough boundary
+
+When PUBLIC_DEMO=true, /api/preview provides fictional shipments for the role links. The browser role selects a view only. The server issues a separate random HttpOnly cookie scoped to /api/preview. The cookie grants no staff role. The operations and admin examples share one browser workspace, while Judge replays fictional inputs independently. Each workspace holds eight synthetic cases in process memory, expires after 30 minutes without requests and can be evicted at the 100-workspace limit. Reset, restart or eviction can discard examples. Use one worker.
+
+The preview uses local language rules, simulated PIN checks and simulated outcomes. The staff desk and evaluation hooks retain the existing database and TMS integration. Never enter real addresses in the walkthrough. Disable PUBLIC_DEMO outside the review period if public access is unnecessary.
