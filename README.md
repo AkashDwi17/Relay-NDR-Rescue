@@ -6,7 +6,19 @@ A FastAPI service polls the Dellivery v1.1 sandbox, opens a multilingual web con
 
 ## Test logins and live access
 
-[Open Relay](https://relay-ndr-rescue.onrender.com/). Select the assigned role and sign in. Staff credentials stay private. The automated evaluator can use both endpoints below with its own sandbox key without a staff session.
+[Open Relay](https://relay-ndr-rescue.onrender.com/) and choose **Continue as Operations**. Evaluator access needs no email or password. Use fictional details only.
+
+| Access | Quick check |
+|---|---|
+| [Operations](https://relay-ndr-rescue.onrender.com/?review=operations) | Open Customer chat, request a delivery slot, check the date and confirm. Inspect the timeline. Try takeover and resume on another shipment. Confirmations update a dedicated official sandbox. |
+| [Admin](https://relay-ndr-rescue.onrender.com/?review=admin) | In the same browser, check the updated resolution count and brand policies. This view is read-only and scoped to your assigned cases. |
+| [Judge](https://relay-ndr-rescue.onrender.com/?review=judge) | Try Hindi, Tamil, English or Hinglish and inspect the simulated decision. This scenario lab never writes to the TMS. |
+
+The automated evaluator uses its own sandbox key and the two exact POST endpoints below. Staff sign-in remains separate. Evaluator workspaces expire after two hours. Keep cookies enabled and open Customer chat in the same browser.
+
+### Enable evaluator access
+
+Run `python setup_review.py` once on the operator's machine. It creates and checks a separate sandbox, or reuses the local review.key. On Windows run `(Get-Content -Raw .\review.key).Trim() | Set-Clipboard` and privately paste into REVIEW_TMS_KEY in Render. Keep PUBLIC_DEMO=false. Never commit keys or replace TMS_API_KEY. Use a different tenant for automated tests. After deployment run `python setup_review.py verify` to check anonymous access on the linked host. Each new browser gets up to four unused shipments. The check allocates a workspace without confirming an action. Remove REVIEW_TMS_KEY to turn this feature off.
 
 ## Persistent case storage
 
@@ -18,7 +30,7 @@ A FastAPI service polls the Dellivery v1.1 sandbox, opens a multilingual web con
 
 ## Private staff accounts
 
-Open the app root in an incognito window and select the role matching the account. The following are recommended **test identities to provision** with the three create commands below. No accounts are preloaded. Use a unique 15+ character password for each, transmit credentials privately to reviewers and revoke them after judging.
+Open the app root in an incognito window and select the role matching the account. The following are recommended **test identities to provision** with the three create commands below. No accounts are preloaded. Use a unique 15+ character password for each, keep staff credentials private and use the evaluator links above for judging.
 
 | Role | Suggested test email | What to verify |
 |---|---|---|
@@ -44,13 +56,13 @@ Use separate browser profiles or sign out between roles. Customer links and the 
 
 ## AI usage log
 
-AI assistance also covered the PostgreSQL storage adapter, deployment documentation and restart tests.
+AI assistance also covered the PostgreSQL storage adapter, evaluator access, deployment documentation and restart tests.
 
 | Work | AI assistance | Validation and limits |
 |---|---|---|
 | Implementation | ChatGPT/Codex assisted with Python orchestration, TMS adapter, role-specific React UI and documentation. | Regression tests, browser role flows and sandbox reads after writes. Review generated changes before release. |
 | Runtime | Optional Gemini classifies uncertain allowlisted keywords. Local language rules and trigram matching handle other turns. | The model cannot directly invoke the TMS. Responses use local templates and changes require confirmation except STOP. |
-| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 57 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 64 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
 
 ## Dashboard checks
 
@@ -124,7 +136,7 @@ gh repo create Relay-NDR-Rescue --public --source=. --remote=origin --push
 
 1. Connect this repository to a Docker web host with HTTPS and the PostgreSQL settings above. Use the included Dockerfile, one instance, one worker, health path /health.
 2. Set DEMO=false, SEED_DEMO=false, ENABLE_EVAL=true, LOCAL_REHEARSAL=false, TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net. Store TMS_API_KEY privately using the contents of sandbox.key or a separate newly provisioned tenant. A fresh tenant avoids reusing previous demo shipments. Only for an empty new installation, generate a fresh DATA_KEY locally with the following command and store it as a persistent host secret. Never rotate it without a data migration. Set optional Gemini and cost variables as needed. Docker sets AUTH_DB, DB and COOKIE_SECURE. Do not run official.py as the Docker start command.
-3. Deploy with the account snapshot above or use a persistent AUTH_DB. To provision new accounts in the host shell run python desk_auth.py create admin, then repeat for operations and judge with separate emails. Share only dedicated test credentials through private submission fields. Disable request body and access logging at the proxy. Do not cache chat or API paths.
+3. Deploy with the account snapshot above or use a persistent AUTH_DB. To provision new accounts in the host shell run python desk_auth.py create admin, then repeat for operations and judge with separate emails. Use the passwordless evaluator links for judging. Disable request body and access logging at the proxy. Do not cache chat or API paths.
 4. From your Windows project run .\.venv\Scripts\python.exe official.py verify https://YOUR-OWN-APP-HOST with your real URL. This sends a disposable sandbox key to that host. Verify all roles in separate browser profiles, human takeover and persistence after a restart. Submit public repo and HTTPS app URLs. Disable ENABLE_EVAL when judging ends.
 
 ~~~powershell

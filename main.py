@@ -54,7 +54,7 @@ _queue = None
 def projection(c):
     row = {k: c[k] for k in (
         "id", "awb", "brand", "state", "reason", "lang", "created",
-        "ended", "final", "answered", "voice", "source"
+        "ended", "final", "answered", "voice", "source", "review_owner", "alias"
     ) if k in c}
     if c["state"] == "Waiting" and not c.get("answered") and not c.get("silence_handled"):
         row["next_tick"] = c.get("reminded", c["created"]) + interval
@@ -317,7 +317,7 @@ def voice_fallback(case_id):
     with lock:
         c = load(case_id)
         if (
-            not voice.eligible(c)
+            c.get("review_owner") or not voice.eligible(c)
             or db.execute(
                 "select 1 from blocked where contact=?", (c["contact"],)
             ).fetchone()
@@ -610,6 +610,8 @@ if eval_enabled:
 
     @app.post("/api/eval/conversations")
     def begin(body: Begin):
+        if body.tms_api_key == reviewer_key():
+            raise HTTPException(403, "Reserved reviewer tenant")
         uid = digest(digest(body.tms_api_key) + body.awb)
         with lock:
             match = db.execute(
@@ -650,6 +652,7 @@ def health():
         "evaluation_enabled": eval_enabled,
         "storage": "postgresql" if db.pg else "sqlite",
         "public_demo": public_demo(),
+        "evaluator_access": bool(reviewer_key()),
         "feed_status": feed_status["status"],
     }
 
@@ -1041,3 +1044,174 @@ def preview_reply(id: str, body: CustomerText, request: Request, response: Respo
 
 
 app.include_router(preview)
+
+
+# Evaluator access uses a separate official tenant and never creates staff sessions.
+# Each browser gets a signed, expiring capability. Internal conversation IDs
+# (also used as bearer links by the customer channel) never leave these routes.
+import tms as transport
+from cryptography.fernet import InvalidToken
+from collections import deque
+
+review_lock = threading.Lock()
+review_pool = deque()
+review_tenant = None
+review_starts = deque()
+review_ttl = 7200
+
+
+def reviewer_key():
+    value = os.getenv("REVIEW_TMS_KEY", "").strip()
+    if (not transport.official() or demo or not value
+            or value == os.getenv("TMS_API_KEY", "").strip()):
+        return ""
+    return value
+
+
+def require_review(request: Request):
+    if not reviewer_key() or request.headers.get("X-Relay") != "desk":
+        raise HTTPException(404, "Evaluator access unavailable")
+
+
+review = APIRouter(prefix="/api/review", dependencies=[Depends(require_review)])
+
+
+def review_owner(request):
+    try:
+        raw = cipher.decrypt(request.cookies.get("relay_review","").encode(), ttl=review_ttl)
+    except InvalidToken:
+        return None
+    if not raw.startswith(b"review:"):
+        return None
+    return digest(reviewer_key() + raw.hex())
+
+
+def review_rows(owner):
+    return [row for row in queue_snapshot() if row.get("review_owner") == owner] if owner else []
+
+
+def assign_review(request, response):
+    global review_tenant
+    owner = review_owner(request)
+    rows = review_rows(owner)
+    if rows:
+        return rows
+    # Serialize only new allocations. A visitor cannot select an arbitrary AWB.
+    with review_lock:
+        now = time.monotonic()
+        while review_starts and review_starts[0] < now - 60:
+            review_starts.popleft()
+        if len(review_starts) >= 12:
+            raise HTTPException(429,"Please wait a minute or try Judge.")
+        review_starts.append(now)
+        key = reviewer_key()
+        tenant = digest(key)
+        if tenant != review_tenant:
+            review_pool.clear()
+            review_tenant = tenant
+        if not review_pool:
+            for page in TMS(key).pages():
+                candidates = {digest(tenant + r["ndr_id"]):r for r in page}
+                if not candidates:
+                    continue
+                with lock:
+                    marks = ",".join("?" for _ in candidates)
+                    used = db.execute("select event from cases where event in ("+marks+")",
+                                      tuple(candidates)).fetchall()
+                for (event_id,) in used:
+                    candidates.pop(event_id,None)
+                review_pool.extend(candidates.items())
+                if review_pool:
+                    break
+        if not review_pool:
+            raise HTTPException(503,"No unused evaluator shipments. Please try Judge.")
+        raw = b"review:" + secrets.token_bytes(32)
+        owner = digest(key + raw.hex())
+        with lock:
+            items = []
+            while review_pool and len(items)<4:
+                uid,row = review_pool.popleft()
+                c = new_case(row,key,"evaluation",tenant,uid)
+                c.update(review_owner=owner, alias=secrets.token_urlsafe(16),
+                         sandbox_demo=True, voice_match=False)
+                blocked = db.execute("select 1 from blocked where contact=?", (c["contact"],)).fetchone()
+                open_case(c,blocked)
+                items.append(c)
+            save_many(items)
+        response.set_cookie("relay_review",cipher.encrypt(raw).decode(),path="/api/review",
+                           httponly=True,secure=os.getenv("COOKIE_SECURE")=="true",
+                           samesite="strict",max_age=review_ttl)
+        return review_rows(owner)
+
+
+def owned_case(request, alias):
+    for row in review_rows(review_owner(request)):
+        if row["alias"] == alias:
+            return load(row["id"])
+    raise HTTPException(404,"Unknown shipment or session expired")
+
+
+@review.get("/{role}/cases")
+def review_dashboard(role: str, request: Request, response: Response):
+    if role not in ("admin","operations","judge"):
+        raise HTTPException(404)
+    rows = [] if role=="judge" else assign_review(request,response)
+    safe = [dict(row,id=row["alias"]) for row in rows]
+    result = dashboard(safe,{"role":role,"email":"reviewer@example.invalid"},preview=True)
+    if role=="admin":
+        result["overview"].update(tms="Evaluator sandbox",voice_mode="off",
+                                  feed={"status":"Loaded"})
+    return result
+
+
+@review.post("/judge/replay")
+def review_judge(body: Replay):
+    return replay(body,{"role":"judge"})
+
+
+@review.get("/operations/cases/{alias}")
+def review_detail(alias: str, request: Request):
+    with lock:
+        return case_view(dict(owned_case(request,alias),id=alias))
+
+
+@review.post("/operations/cases/{alias}/{action}")
+def review_manage(alias: str, action: str, body: Text, request: Request):
+    if action not in ("take","release","reply"):
+        raise HTTPException(403,"Read-only outcome")
+    with lock:
+        c = owned_case(request,alias)
+        if len(c["events"]) >= 120:
+            raise HTTPException(409,"Conversation limit reached")
+        desk_action(c,action,body)
+        save(c)
+        return {"state":c["state"]}
+
+
+@review.get("/operations/chat/{alias}")
+def review_chat(alias: str, request: Request):
+    with lock:
+        return chat_view(owned_case(request,alias))
+
+
+@review.post("/operations/chat/{alias}/language")
+def review_language(alias: str, body: LanguageChoice, request: Request):
+    with lock:
+        c = owned_case(request,alias)
+        if c["state"] not in ("Waiting","Human") or len(c["events"])>=120:
+            raise HTTPException(409,"Chat is no longer active")
+        if set_language(c,body):
+            save(c)
+        return {"language":body.language}
+
+
+@review.post("/operations/chat/{alias}")
+def review_message(alias: str, body: CustomerText, request: Request):
+    with lock:
+        c = owned_case(request,alias)
+        if len(c["events"])>=120 and not agent.is_stop(body.text):
+            raise HTTPException(409,"Conversation limit reached")
+        return dict(messages=deliver(c["id"],body.text,body.seen_messages))
+
+
+app.include_router(review)

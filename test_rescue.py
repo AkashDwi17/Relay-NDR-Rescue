@@ -754,3 +754,72 @@ class PublicDemoTests(unittest.TestCase):
         self.client.post(url,json={"text":"STOP"}).raise_for_status()
         self.assertEqual(self.client.get(url).json()["state"],"Opted out")
         self.assertFalse(self.client.post(url,json={"text":"yes"}).json()["messages"])
+
+
+class ReviewerTests(unittest.TestCase):
+    root = "/api/review/"
+
+    def browser(self):
+        return TestClient(main.app,base_url="https://testserver",headers={"X-Relay":"desk"})
+
+    def setUp(self):
+        self.key = uuid.uuid4().hex
+        self.client = self.browser()
+        fixtures = [dict(awb=f"AWB{i}",ndr_id=f"NDR{i}",brand="Wakefit",
+                         reason_code="CUSTOMER_NOT_REACHABLE",
+                         customer={"preferred_language":"en"}) for i in range(12)]
+        for change in (patch.dict(os.environ,REVIEW_TMS_KEY=self.key,TMS_API_KEY="staff"),
+                       patch.object(main,"demo",False),patch("tms.official",return_value=True),
+                       patch("main.review_starts",main.deque()),
+                       patch("main.TMS.pages",side_effect=lambda: iter([fixtures]))):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def test_isolation(self):
+        a = self.client.get(self.root+"operations/cases").json()
+        b = self.browser()
+        other = b.get(self.root+"operations/cases").json()
+        self.assertTrue(set(r["awb"] for r in a["rows"]).isdisjoint(r["awb"] for r in other["rows"]))
+        alias = a["rows"][0]["id"]
+        self.assertEqual(b.get(self.root+"operations/chat/"+alias).status_code,404)
+        self.assertEqual(self.client.get("/api/chat/"+alias).status_code,404)
+        self.assertEqual(self.client.get("/api/cases").status_code,401)
+        self.assertEqual(self.client.post(self.root+"admin/cases/"+alias+"/take",json={"text":"take"}).status_code,404)
+        self.assertNotIn(self.key,str(a))
+        self.assertFalse(any(r["id"]==alias for r in main.queue_snapshot()))
+
+    def test_confirmation_and_reload(self):
+        row = self.client.get(self.root+"operations/cases").json()["rows"][0]
+        url = self.root+"operations/chat/"+row["id"]
+        with patch("main.TMS.write",autospec=True) as write:
+            self.client.post(url,json={"text":"pay online"}).raise_for_status()
+            write.assert_not_called()
+            for _ in range(2):
+                self.client.post(url,json={"text":"yes"}).raise_for_status()
+            write.assert_called_once()
+            self.assertEqual(write.call_args.args[0].key,self.key)
+        main._queue = None
+        admin = self.client.get(self.root+"admin/cases").json()
+        self.assertEqual(admin["resolved"],1)
+        self.assertEqual(admin["rows"][0]["id"],row["id"])
+        self.assertFalse(any(r["awb"]==row["awb"] for r in main.cases({"role":"admin"})["rows"]))
+
+    def test_controls(self):
+        alias=self.client.get(self.root+"operations/cases").json()["rows"][0]["id"]
+        case=self.root+"operations/cases/"+alias
+        for action in ["take","reply","release"]:
+            self.client.post(case+"/"+action,json={"text":"Hello"}).raise_for_status()
+        for action in ["delivered","returned","retry"]:
+            self.assertEqual(self.client.post(case+"/"+action,json={"text":"x"}).status_code,403)
+        self.client.post(self.root+"operations/chat/"+alias+"/language",json={"language":"ta"}).raise_for_status()
+        self.assertEqual(self.client.get(case).json()["lang"],"ta")
+
+    def test_no_staff_key_and_no_judge_writes(self):
+        with patch.dict(os.environ,REVIEW_TMS_KEY="staff"):
+            self.assertFalse(self.client.get("/health").json()["evaluator_access"])
+            self.assertEqual(self.client.get(self.root+"operations/cases").status_code,404)
+        with patch("main.TMS.write") as write:
+            result=self.client.post(self.root+"judge/replay",json=dict(language="hi",
+                reason="CUSTOMER_NOT_REACHABLE",turns=["STOP"]))
+            self.assertEqual(result.json()["state"],"Opted out")
+            write.assert_not_called()

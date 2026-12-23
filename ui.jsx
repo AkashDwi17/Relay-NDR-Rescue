@@ -34,12 +34,15 @@ const prompts = {
   ta: "செய்தியை எழுதுங்கள்",
   hinglish: "Message likhein",
 };
+const reviewRole = new URLSearchParams(location.search).get("review");
+const reviewing = ["judge","operations","admin"].includes(reviewRole);
+const reviewAdmin = reviewing && reviewRole === "admin";
 const previewRole = new URLSearchParams(location.search).get("demo");
-const preview = ["judge", "operations", "admin"].includes(previewRole);
+const preview = !reviewing && ["judge", "operations", "admin"].includes(previewRole);
 const ticket = /^[A-Za-z0-9_-]+$/.test(location.hash.slice(1))
   ? location.hash.slice(1)
   : "";
-const chatLink = (id) => (preview ? "/?demo=operations#" : "/#") + id;
+const chatLink = (id) => (reviewing ? "/?review=operations#" : preview ? "/?demo=operations#" : "/#") + id;
 const reasons = {
   CUSTOMER_NOT_REACHABLE: "Unreachable",
   CUSTOMER_REFUSED: "Refused",
@@ -53,7 +56,9 @@ const time = (t) =>
     minute: "2-digit",
   });
 async function api(path, text) {
-  if (preview)
+  if (reviewing)
+    path = "review/" + (path === "judge/replay" ? path : reviewRole + "/" + path);
+  else if (preview)
     path = "preview/" + (path === "cases" ? previewRole + "/cases" : path);
   const res = await fetch("/api/" + path, {
     headers: {
@@ -169,7 +174,7 @@ function Admin({ data, open }) {
           <b>{o.feed.status}</b>
         </div>
         <p>
-          {o.feed.pages} pages in latest poll · {exceptions.length} unverified
+          {reviewAdmin ? total + " assigned shipments" : o.feed.pages + " pages in latest poll"} · {exceptions.length} unverified
           writes
         </p>
         <div className="stat">
@@ -197,10 +202,10 @@ function Admin({ data, open }) {
             </>
           )}
         </p>
-        {o.states.Human > 0 && (
+        {!reviewAdmin && o.states.Human > 0 && (
           <button onClick={() => open("Human")}>Open human queue</button>
         )}
-        {exceptions.length > 0 && (
+        {!reviewAdmin && exceptions.length > 0 && (
           <button onClick={() => open("Review")}>
             Review failed updates <ArrowUpRight size={16} />
           </button>
@@ -540,6 +545,20 @@ function Judge() {
   );
 }
 
+function ReviewChoices() {
+  return <section className="demoChoices" aria-label="Evaluator access">
+    <div className="eyebrow">RELAY · EVALUATOR ACCESS</div>
+    <h2>Explore Relay</h2>
+    <p>No password needed. Use fictional customer details. Operations writes to a separate official sandbox.</p>
+    {[
+      ["operations","Recover a shipment, open customer chat or take over."],
+      ["admin","View your sandbox metrics and brand policies. Read only."],
+      ["judge","Try multilingual scenarios without writing to the TMS."],
+    ].map(([key,desc]) => <a key={key} href={"/?review="+key}>
+      <div><strong>Continue as {roles[key]}</strong><small>{desc}</small></div><ArrowUpRight size={19}/>
+    </a>)}
+  </section>
+}
 function DemoChoices() {
   return (
     <section className="demoChoices">
@@ -570,11 +589,12 @@ function DemoChoices() {
   );
 }
 function Login() {
+  const [showReview,enableReview] = state(false);
   const [showDemo, enableDemo] = state(false);
   effect(() => {
     fetch("/health")
       .then((r) => r.json())
-      .then((info) => enableDemo(info.public_demo === true))
+      .then(info=>{enableReview(info.evaluator_access === true);enableDemo(info.public_demo === true && !info.evaluator_access)})
       .catch(() => {});
   }, []);
   const [role, pickRole] = state("");
@@ -599,15 +619,15 @@ function Login() {
     }
   }
   return (
-    <div className={showDemo ? "entry withDemo" : "entry"}>
-      {showDemo && <DemoChoices />}
+    <div className={showReview || showDemo ? "entry withDemo" : "entry"}>
+      {showReview && <ReviewChoices />}{showDemo && <DemoChoices />}
       <form className="access" onSubmit={login}>
         <div className="wordmark">
           <Truck size={28} />
           Relay
         </div>
         <div>
-          <h1>{showDemo ? "Staff sign in" : "Sign in to the desk"}</h1>
+          <h1>{showReview || showDemo ? "Staff sign in" : "Sign in to the desk"}</h1>
           <p>Select the role assigned to your account.</p>
         </div>
         <label>
@@ -687,7 +707,7 @@ function App() {
       let key =
         ticket ||
         (result.rows.some((r) => r.id === id) ? id : result.rows[0]?.id);
-      let detail = key ? await api((ticket ? "chat/" : "cases/") + key) : null;
+      let detail = key && !reviewAdmin ? await api((ticket ? "chat/" : "cases/") + key) : null;
       if (seq !== version.current) return;
       if (
         data &&
@@ -718,7 +738,8 @@ function App() {
     }
   }
   effect(() => {
-    refresh();
+    pendingPoll.current = true;
+    refresh().finally(()=>{pendingPoll.current=false});
     let t = setInterval(async () => {
       if (pendingPoll.current || document.hidden) return;
       pendingPoll.current = true;
@@ -858,6 +879,7 @@ function App() {
             </select>
           </div>
         )}
+        {reviewing && <div className="deskHint">Evaluator sandbox · Use fictional information only.</div>}
         {preview && (
           <div className="deskHint">
             Demo customer · Use fictional details only. No real shipments
@@ -891,11 +913,11 @@ function App() {
     ) : (
       notice || "Opening chat…"
     );
-  if (!data && preview && error)
+  if (!data && (preview || reviewing) && error)
     return (
       <div className="entry">
         <div className="access">
-          <h1>Demo unavailable</h1>
+          <h1>Workspace unavailable</h1>
           <p>{error}</p>
           <a href="/">Back to the desk</a>
         </div>
@@ -968,7 +990,7 @@ function App() {
           className="exit"
           onClick={async () => {
             try {
-              if (preview) {
+              if (preview || reviewing) {
                 location.assign("/");
                 return;
               }
@@ -979,10 +1001,17 @@ function App() {
             }
           }}
         >
-          {preview ? "Exit demo" : "Sign out"}
+          {reviewing ? "Exit workspace" : preview ? "Exit demo" : "Sign out"}
         </button>
       </header>
       <main>
+        {reviewing && <nav className="demoNav" aria-label="Evaluator roles">
+            <strong>{judge ? "Scenario lab · no writes" : reviewAdmin ? "Sandbox overview · read only" : "Official evaluator sandbox"}</strong>
+            {["operations","admin","judge"].map(role=><a key={role} aria-current={role===reviewRole?"page":undefined} href={"/?review="+role}>{roles[role]}</a>)}
+          </nav>}
+        {reviewing && !judge && <p>{reviewAdmin ?
+          "These metrics cover your evaluator shipments. Open Operations in this browser to try a recovery." :
+          "Open Customer chat and request a delivery slot. Confirm after checking the date. Use fictional details only."}</p>}
         {preview && (
           <nav className="demoNav" aria-label="Demo roles">
             <strong>Fictional shipments only</strong>
@@ -1034,7 +1063,7 @@ function App() {
               </p>
             )}
           </div>
-          {admin && (
+          {admin && !reviewing && (
             <button
               onClick={() => (queue ? view(false) : openQueue("All states"))}
             >
@@ -1276,7 +1305,7 @@ function App() {
                           ))}
                       </div>
                       {c.final && <p>Verified · {c.final}</p>}
-                      {c.state === "Resolved" &&
+                      {!reviewing && c.state === "Resolved" &&
                         !c.final &&
                         c.outcome?.action !== "rto" && (
                           <div className="verify">

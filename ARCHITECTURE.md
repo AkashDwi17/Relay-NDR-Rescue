@@ -61,3 +61,11 @@ The five-second scheduler transitions unanswered conversations to Human after on
 When PUBLIC_DEMO=true, /api/preview provides fictional shipments for the role links. The browser role selects a view only. The server issues a separate random HttpOnly cookie scoped to /api/preview. The cookie grants no staff role. The operations and admin examples share one browser workspace, while Judge replays fictional inputs independently. Each workspace holds eight synthetic cases in process memory, expires after 30 minutes without requests and can be evicted at the 100-workspace limit. Reset, restart or eviction can discard examples. Use one worker.
 
 The preview uses local language rules, simulated PIN checks and simulated outcomes. The staff desk and evaluation hooks retain the existing database and TMS integration. Never enter real addresses in the walkthrough. Disable PUBLIC_DEMO outside the review period if public access is unnecessary.
+
+## One-click evaluator roles
+
+REVIEW_TMS_KEY must belong to an independent official sandbox. The public role links are navigation within an isolated workspace. They grant no staff sessions. Admin exposes only a read-only workspace summary and configured brand rules. Switching to Operations allows takeover and confirmed writes on the same assigned shipments. Judge runs local scenario replay.
+
+The API issues a two-hour HttpOnly cookie scoped to /api/review. Its authenticated random value and the tenant key identify a workspace. The browser receives aliases instead of internal customer chat IDs. Every Operations lookup checks membership on the server. Encrypted cases persist in the existing case database with source evaluation, excluded from staff metrics. The timer can send one reminder. Reviewer cases disable voice and external model classification. The TMS client, confirmation logic and receipts are shared with the main application.
+
+A single process allocates up to four unused feed events per workspace and admits at most twelve new workspaces per minute. The tenant is finite. Expiry removes access and does not recycle cases. When depleted, provision a separate fresh reviewer tenant and update only REVIEW_TMS_KEY. The Judge lab remains usable if the feed is empty. Protect the host with rate limits before wider public use.
