@@ -160,6 +160,17 @@ def messages(c, n=0):
     return [{"text": m["text"]} for m in c["messages"][n:] if m["role"] != "Customer"]
 
 
+def unclaimed(c):
+    # Also recognize existing timed-out cases saved before the upgrade.
+    return (
+        c["state"] == "Human"
+        and c.get("last") == "no_reply"
+        and not c.get("answered")
+        and not c.get("desk_owned")
+        and not any(m["role"] == "Desk" for m in c["messages"])
+    )
+
+
 def deliver(id, text):
     with lock:
         c = load(id)
@@ -178,6 +189,10 @@ def deliver(id, text):
             "Syncing",
         ] and not agent.is_stop(text):
             return []
+        if unclaimed(c) and not agent.is_stop(text):
+            c["state"] = "Waiting"
+            c.pop("last", None)
+            event(c, "Late customer reply · automation resumed")
         add(c, text, "Customer")
         n = len(c["messages"])
         c["answered"] = True
@@ -201,11 +216,13 @@ def tick(c, now):
     if (
         c["state"] != "Waiting"
         or c.get("answered")
+        or c.get("silence_handled")
         or now - c.get("reminded", c["created"]) < interval
     ):
         return False
     if "reminded" in c:
         c["state"] = "Human"
+        c["silence_handled"] = True
         c["last"] = "no_reply"
         event(c, "No reply · assigned to desk")
     else:
@@ -405,6 +422,8 @@ def overview(cs):
         completed=len(retried),
         successful=sum(c["final"] == "delivered" for c in retried),
         brands=len({c["brand"] for c in cs}),
+        unclaimed=sum(unclaimed(c) for c in cs),
+        reminder_seconds=interval,
         replied=sum(bool(c.get("answered")) for c in cs),
         feed=feed_status.copy(),
         voice_mode=voice.mode(),
@@ -463,7 +482,12 @@ def replay(body: Replay, user=Depends(desk_auth.identity)):
             stop = c["write"]["action"] == "opt_out"
             c["state"] = "Opted out" if stop else "Resolved"
             event(c, "Simulated write · " + c["write"]["action"])
-            reply = agent.say(c, "opt_out" if stop else "done")
+            reply = agent.say(c, "opt_out") if stop else {
+                "en": "Simulation complete. No shipment was changed.",
+                "hi": "अभ्यास पूरा हुआ। असली डिलीवरी में कोई बदलाव नहीं हुआ।",
+                "hinglish": "Simulation complete. Asli delivery mein koi badlav nahi hua.",
+                "ta": "சோதனை முடிந்தது. உண்மையான டெலிவரியில் மாற்றம் இல்லை.",
+            }[c["lang"]]
         elif c.get("pending"):
             event(c, "Awaiting confirmation")
         add(c, reply)
@@ -475,7 +499,7 @@ def replay(body: Replay, user=Depends(desk_auth.identity)):
         events=c["events"],
         state=c["state"],
         outcome=c.get("write"),
-        pending=c.get("pending"),
+        pending=None if c.get("write") else c.get("pending"),
     )
 
 
@@ -595,11 +619,15 @@ def detail(id: str, user=Depends(desk_auth.identity)):
             c = load(id)
     if c.get("source") == "evaluation":
         raise HTTPException(404, "Unknown case")
+    c["unclaimed"] = unclaimed(c)
+    c["proposal"] = (c.get("pending") or {}).get("action") if c["state"] == "Waiting" else None
     c.setdefault("final", None)
     return {
         k: c[k]
         for k in (
             "final",
+            "unclaimed",
+            "proposal",
             "messages",
             "events",
             "state",
@@ -625,9 +653,14 @@ def manage(id: str, action: str, body: Text, user=Depends(desk_auth.identity)):
             c["state"] = "Human"
             c.pop("pending", None)
             c.pop("draft", None)
+            c["desk_owned"] = True
             event(c, "Desk took over")
         elif action == "release" and c["state"] == "Human":
             c["state"] = "Waiting"
+            if "reminded" in c:
+                c["silence_handled"] = True
+            c.pop("desk_owned", None)
+            c.pop("last", None)
             event(c, "Automation resumed")
         elif action == "reply" and c["state"] == "Human":
             if re.search(
@@ -636,6 +669,7 @@ def manage(id: str, action: str, body: Text, user=Depends(desk_auth.identity)):
                 re.I,
             ):
                 raise HTTPException(400, "Offer restricted")
+            c["desk_owned"] = True
             add(c, body.text, "Desk")
         elif action == "retry" and c["state"] in ["Review", "Syncing"]:
             w = c["write"]

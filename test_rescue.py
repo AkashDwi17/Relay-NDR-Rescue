@@ -257,6 +257,40 @@ class Tests(unittest.TestCase):
         self.send("STOP")
         self.assertEqual(self.receipts()[0]["action"], "opt-out")
 
+    def test_resume_after_timeout(self):
+        c = self.silent()
+        c.pop("silence_handled", None)  # Existing DB
+        main.save(c)
+        url = "/api/cases/" + self.id
+        desk.post(url + "/release", json={"text": "resume"}).raise_for_status()
+        c = main.load(self.id)
+        self.assertFalse(main.tick(c, c["created"] + 10 * main.interval))
+        self.assertEqual(c["state"], "Waiting")
+        self.assertEqual(len(c["messages"]), 2)
+        self.assertFalse(c.get("answered"))
+
+    def test_late_reply_metrics(self):
+        self.silent()
+        before = desk.get("/api/cases").json()
+        with patch("agent.today", return_value=date(2026, 12, 21)):
+            self.send("kal subah")
+            self.assertEqual(main.load(self.id)["pending"]["action"], "reattempt")
+            self.assertFalse(self.receipts())
+            self.send("haan")
+        after = desk.get("/api/cases").json()
+        self.assertEqual(after["overview"]["replied"], before["overview"]["replied"] + 1)
+        self.assertEqual(after["resolved"], before["resolved"] + 1)
+        self.assertEqual(after["delivered"], before["delivered"])
+        self.assertEqual(len(self.receipts()), 1)
+
+    def test_timeout_desk_ownership(self):
+        self.silent()
+        desk.post("/api/cases/" + self.id + "/reply", json={"text": "Hello"}).raise_for_status()
+        self.assertFalse(self.send("kal subah"))
+        self.assertEqual(main.load(self.id)["state"], "Human")
+        self.send("STOP")
+        self.assertEqual(self.receipts()[0]["action"], "opt-out")
+
     def test_reminder(self):
         c = main.load(self.id)
         for i in range(1, 5):
@@ -413,6 +447,21 @@ class AccountTests(unittest.TestCase):
             ).status_code,
             403,
         )
+
+    def test_judge_outcome(self):
+        sign(self.client, "judge").raise_for_status()
+        def replay(*lines):
+            return self.client.post("/api/judge/replay", json=dict(
+                language="en", reason="CUSTOMER_NOT_REACHABLE", turns=list(lines)
+            )).json()
+        with patch("agent.today", return_value=date(2026, 12, 21)), patch("main.commit") as write:
+            self.assertEqual(replay("Tomorrow morning")["pending"]["action"], "reattempt")
+            result = replay("Tomorrow morning", "yes")
+            self.assertEqual(result["state"], "Resolved")
+            self.assertIsNone(result["pending"])
+            self.assertEqual(result["outcome"]["slot"], "morning")
+            self.assertEqual(replay("STOP")["state"], "Opted out")
+            write.assert_not_called()
 
     def test_judge_hindi_silence(self):
         sign(self.client, "judge").raise_for_status()

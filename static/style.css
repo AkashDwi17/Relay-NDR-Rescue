@@ -630,3 +630,23 @@ td:first-child {
     font-size: 14px;
   }
 }
+
+.timeline .pinned {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+}
+.pinned p {margin: 4px 0 0;}
+.deskHint {
+  padding: 10px 16px;
+  background: #ecf7f3;
+  color: #214c48;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.deskHint a {display: inline; color: #006a60; text-decoration: underline;}
+@media (max-width: 1000px) {
+  .panes .timeline {height: 420px;}
+}

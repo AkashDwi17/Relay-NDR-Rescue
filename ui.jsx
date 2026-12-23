@@ -158,6 +158,14 @@ function Admin({ data, open }) {
         <div className="stat">
           Customer replies by case<b>{o.replied}</b>
         </div>
+        <p>
+          {o.unclaimed} timed out with no desk reply. A late customer message
+          restarts the bot. Reminder and handoff intervals are{" "}
+          {o.reminder_seconds}s each.
+        </p>
+        {o.states.Human > 0 && (
+          <button onClick={() => open("Human")}>Open human queue</button>
+        )}
         <button onClick={() => open("Review")}>
           Review failed updates <ArrowUpRight size={16} />
         </button>
@@ -291,7 +299,9 @@ function Judge() {
   effect(() => {
     play(0, "hi", []);
   }, []);
-  const next = scenarios[index][2 + turns.length];
+  const next =
+    turns.every((line, i) => line === scenarios[index][2 + i]) &&
+    scenarios[index][2 + turns.length];
   const active = session?.state === "Waiting" && turns.length < 12;
   return (
     <div className="panes lab">
@@ -362,7 +372,34 @@ function Judge() {
       </div>
       <aside className="timeline">
         <h3>Simulated outcome</h3>
-        <div className="list">
+        <div className="result pinned" role="status">
+          <strong>
+            {busy
+              ? "Updating…"
+              : session?.outcome
+                ? session.state
+                : session?.pending
+                  ? "Awaiting confirmation"
+                  : session?.state || "Unavailable"}
+          </strong>
+          <p>
+            {session?.outcome ? "Simulated write" : "No write"}
+            {(session?.outcome || session?.pending) &&
+              " · " +
+                (session.outcome || session.pending).action.replaceAll(
+                  "_",
+                  " ",
+                )}
+          </p>
+          {Object.entries(session?.outcome || session?.pending || {})
+            .filter(([k]) => k !== "action")
+            .map(([k, v]) => (
+              <p key={k}>
+                {k} · {String(v)}
+              </p>
+            ))}
+        </div>
+        <div className="list" key={index + "-" + lang + "-" + turns.length}>
           {session?.voice_preview && (
             <div className="result">
               <strong>Voice preview · {session.voice_preview[0]}</strong>
@@ -383,23 +420,6 @@ function Judge() {
               )}
             </div>
           )}
-          <div className="result">
-            <strong>{session?.state}</strong>
-            <p>
-              {session?.pending
-                ? "Awaiting confirmation"
-                : session?.outcome
-                  ? "Simulated write"
-                  : "No write"}
-            </p>
-            {Object.entries(session?.outcome || session?.pending || {}).map(
-              ([k, v]) => (
-                <p key={k}>
-                  {k} · {v}
-                </p>
-              ),
-            )}
-          </div>
           {session?.events
             .slice()
             .reverse()
@@ -517,7 +537,9 @@ function App() {
     const seq = ++version.current;
     try {
       let result = ticket ? null : await api("cases");
-      let key = id || result?.rows[0]?.id;
+      let key =
+        ticket ||
+        (result.rows.some((r) => r.id === id) ? id : result.rows[0]?.id);
       let detail = key ? await api((ticket ? "chat/" : "cases/") + key) : null;
       if (seq !== version.current) return;
       if (
@@ -532,7 +554,10 @@ function App() {
       if (error === "Sign in") warn("");
       set(result);
       select(detail);
-      if (!id && key) pick(key);
+      if (key && key !== id) {
+        pick(key);
+        type("");
+      }
     } catch (e) {
       if (e.message === "Sign in") {
         set(null);
@@ -630,7 +655,7 @@ function App() {
     if (first) {
       pick(first.id);
       type("");
-      select(null);
+      if (id !== first.id) select(null);
     }
   }
   const rows = data.rows.filter(
@@ -713,8 +738,8 @@ function App() {
             </h1>
             {judge && (
               <p>
-                Use fictional replies to explore the agent. No shipment will
-                change.
+                Your replies decide the result. Use the suggested replies to
+                follow a scenario. No shipment changes.
               </p>
             )}
           </div>
@@ -815,7 +840,7 @@ function App() {
                         onClick={() => {
                           pick(r.id);
                           type("");
-                          select(null);
+                          if (id !== r.id) select(null);
                         }}
                       >
                         <span>
@@ -877,6 +902,20 @@ function App() {
                             </button>
                           )}
                       </h3>
+                      {c.state === "Human" && (
+                        <div className="deskHint">
+                          {c.unclaimed
+                            ? "No reply yet. A customer message will restart the bot. Sending a desk reply keeps you in control."
+                            : "You control this chat. Select Resume bot before testing automation."}{" "}
+                          <a
+                            href={"/#" + c.id}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Reply as customer ↗
+                          </a>
+                        </div>
+                      )}
                       <Bubble c={c} customer={false} />
                       {c.state === "Human" ? (
                         compose
@@ -900,7 +939,24 @@ function App() {
                         <History size={18} />
                         Activity
                       </h3>
-                      <div className="list">
+                      <div className="result pinned" role="status">
+                        <strong>
+                          {c.proposal ? "Awaiting confirmation" : c.state}
+                        </strong>
+                        <p>
+                          {c.outcome
+                            ? [
+                                c.outcome.action.replaceAll("_", " "),
+                                c.outcome.date,
+                                c.outcome.slot,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : c.proposal?.replaceAll("_", " ") ||
+                              (c.unclaimed ? "No customer reply" : c.awb)}
+                        </p>
+                      </div>
+                      <div className="list" key={c.id + "-" + c.events.length}>
                         {c.events
                           .slice()
                           .reverse()
@@ -937,12 +993,6 @@ function App() {
                             ))}
                           </div>
                         )}
-                      {c.outcome && (
-                        <p>
-                          {c.outcome.action.replace("_", " ")} {c.outcome.date}{" "}
-                          {c.outcome.slot}
-                        </p>
-                      )}
                     </aside>
                   </>
                 )}
