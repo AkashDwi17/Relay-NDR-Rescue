@@ -70,7 +70,15 @@ def event(c, label):
 def add(c, text, role="Agent"):
     if text:
         c["messages"].append(dict(text=text, role=role, time=time.time()))
-        event(c, role + " message")
+        if role == "Agent":
+            purpose = ("Opening" if len(c["messages"]) == 1 else
+                       "Confirmation requested" if c.get("pending") and c["state"] == "Waiting" else
+                       "Update confirmed" if c["state"] == "Resolved" else
+                       "Reminder" if text == agent.say(c, "reminder") else "Agent reply")
+            event(c, purpose + " · " + c["lang"].upper())
+        else:
+            count = sum(m["role"] == role for m in c["messages"])
+            event(c, f"{role} message · {count}")
 
 
 def start(row, key="", source="desk"):
@@ -694,11 +702,62 @@ def manage(id: str, action: str, body: Text, user=Depends(desk_auth.identity)):
         return {"state": c["state"]}
 
 
+class LanguageChoice(BaseModel):
+    language: str = Field(max_length=10)
+
+
+def choices(c):
+    allowed = agent.policy(c).get("languages", agent.langs)
+    return [lang for lang in agent.langs if lang in allowed]
+
+
+def localize_prompt(c):
+    # Render the current prompt locally without changing the audit transcript.
+    history = c["messages"]
+    if (c.get("reply_language") and c["state"] == "Waiting"
+            and history and history[-1]["role"] == "Agent"):
+        if c.get("pending"):
+            prompt = agent.confirmation(c)
+        elif len(history) == 1:
+            prompt = agent.opening(c)
+        elif c.get("last") in agent.copy:
+            prompt = agent.say(c, c["last"])
+        elif c.get("reminded") and not c.get("answered"):
+            prompt = agent.say(c, "reminder")
+        else:
+            prompt = history[-1]["text"]
+        history[-1]["display"] = prompt
+
+
+@app.post("/api/chat/{id}/language")
+def choose_language(id: str, body: LanguageChoice):
+    with lock:
+        c = load(id)
+        if c["state"] not in ("Waiting", "Human") or c.get("ack") or db.execute(
+            "select 1 from blocked where contact=?", (c["contact"],)
+        ).fetchone():
+            raise HTTPException(409, "Chat is no longer active")
+        lang = body.language
+        if lang != "auto" and lang not in choices(c):
+            raise HTTPException(422, "Unsupported language")
+        if lang != c.get("reply_language", "auto"):
+            if lang == "auto":
+                c.pop("reply_language", None)
+            else:
+                c["reply_language"] = c["lang"] = lang
+                localize_prompt(c)
+            event(c, "Customer selected language · " + lang.upper())
+            save(c)
+        return {"language": lang}
+
+
 @app.get("/api/chat/{id}")
 def chat(id: str):
     with lock:
         c = load(id)
-    return {k: c[k] for k in ("brand", "state", "messages", "awb")}
+    history = [dict(m, text=m.get("display", m["text"])) for m in c["messages"]]
+    return dict(brand=c["brand"], state=c["state"], messages=history, awb=c["awb"],
+                lang=c["lang"], language=c.get("reply_language", "auto"), languages=choices(c))
 
 
 @app.post("/api/chat/{id}")

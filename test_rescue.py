@@ -291,6 +291,48 @@ class Tests(unittest.TestCase):
         self.send("STOP")
         self.assertEqual(self.receipts()[0]["action"], "opt-out")
 
+    def test_language_pending(self):
+        url = "/api/chat/" + self.id
+        with patch("agent.today", return_value=date(2026, 12, 21)):
+            self.send("Tomorrow morning")
+            pending = main.load(self.id)["pending"]
+            for lang, word in [("hi", "सुबह"), ("ta", "காலை"), ("hinglish", "subah"), ("en", "morning")]:
+                api.post(url + "/language", json={"language": lang}).raise_for_status()
+                self.assertIn(word, api.get(url).json()["messages"][-1]["text"])
+                self.assertEqual(main.load(self.id)["pending"], pending)
+                self.assertFalse(self.receipts())
+            self.send("हाँ")
+            self.assertEqual(main.load(self.id)["lang"], "en")
+            self.assertEqual(len(self.receipts()), 1)
+
+    def test_language_preference_and_auto(self):
+        url = "/api/chat/" + self.id
+        api.post(url + "/language", json={"language": "ta"}).raise_for_status()
+        view = api.get(url).json()
+        self.assertEqual(view["language"], "ta")
+        self.assertRegex(view["messages"][0]["text"], "[஀-௿]")
+        self.assertFalse(main.load(self.id).get("answered"))
+        self.assertEqual(len(view["messages"]), 1)
+        self.assertRegex(self.send("tomorrow morning")[0]["text"], "[஀-௿]")
+        api.post(url + "/language", json={"language": "auto"}).raise_for_status()
+        self.send("कल सुबह")
+        self.assertEqual(main.load(self.id)["lang"], "hi")
+
+    def test_language_guards(self):
+        url = "/api/chat/" + self.id + "/language"
+        self.assertEqual(api.post(url, json={"language": "invalid"}).status_code, 422)
+        with patch("agent.policy", return_value={"languages": ["en"]}):
+            self.assertEqual(api.post(url, json={"language": "ta"}).status_code, 422)
+        self.send("STOP")
+        self.assertEqual(api.post(url, json={"language": "hi"}).status_code, 409)
+
+    def test_language_under_takeover(self):
+        desk.post("/api/cases/" + self.id + "/take", json={"text":"take"}).raise_for_status()
+        api.post("/api/chat/" + self.id + "/language", json={"language":"hi"}).raise_for_status()
+        self.assertFalse(self.send("Tomorrow morning"))
+        self.assertEqual(main.load(self.id)["state"], "Human")
+        self.assertFalse(self.receipts())
+
     def test_reminder(self):
         c = main.load(self.id)
         for i in range(1, 5):

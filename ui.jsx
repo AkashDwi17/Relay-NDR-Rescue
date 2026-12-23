@@ -16,6 +16,24 @@ import {
   UserRound,
   Radio,
 } from "lucide-react";
+const languages = {
+  en: "English",
+  hi: "हिन्दी",
+  ta: "தமிழ்",
+  hinglish: "Hinglish",
+};
+const englishNames = {
+  en: "English",
+  hi: "Hindi",
+  ta: "Tamil",
+  hinglish: "Hinglish",
+};
+const prompts = {
+  en: "Type a message",
+  hi: "संदेश लिखें",
+  ta: "செய்தியை எழுதுங்கள்",
+  hinglish: "Message likhein",
+};
 const ticket = location.hash.slice(1);
 const reasons = {
   CUSTOMER_NOT_REACHABLE: "Unreachable",
@@ -525,6 +543,7 @@ function App() {
   const [data, set] = state(null),
     [c, select] = state(null),
     [id, pick] = state(ticket),
+    [queueLang, setQueueLang] = state(""),
     [search, find] = state(""),
     [status, filter] = state("All states"),
     [reason, choose] = state("All reasons"),
@@ -596,6 +615,19 @@ function App() {
       loading(false);
     }
   }
+  async function changeLanguage(language) {
+    if (busy) return;
+    loading(true);
+    warn("");
+    try {
+      await api("chat/" + ticket + "/language", { language });
+      await refresh();
+    } catch (e) {
+      warn(e.message);
+    } finally {
+      loading(false);
+    }
+  }
   const notice = error && (
     <div role="alert" onClick={() => warn("")}>
       {error} ×
@@ -613,7 +645,9 @@ function App() {
     >
       <input
         maxLength={1500}
-        placeholder={ticket ? "Type a message" : "Reply as operations"}
+        placeholder={
+          ticket ? prompts[c?.lang] || "Type a message" : "Reply as operations"
+        }
         value={msg}
         onChange={(e) => type(e.target.value)}
       />
@@ -634,6 +668,24 @@ function App() {
             </small>
           </div>
         </header>
+        {["Waiting", "Human"].includes(c.state) && c.languages && (
+          <div className="languageBar">
+            <span>Language · भाषा · மொழி</span>
+            <select
+              aria-label="Reply language"
+              disabled={busy}
+              value={c.language}
+              onChange={(e) => changeLanguage(e.target.value)}
+            >
+              <option value="auto">Auto · {languages[c.lang]}</option>
+              {c.languages.map((l) => (
+                <option key={l} value={l}>
+                  {languages[l]}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <Bubble c={c} customer={true} />
         {notice}
         {c.state === "Opted out" ? <p>Messages stopped</p> : compose}
@@ -649,6 +701,7 @@ function App() {
     go(0);
     find("");
     choose("All reasons");
+    setQueueLang("");
     const first = data.rows.find(
       (r) => stateName === "All states" || r.state === stateName,
     );
@@ -660,9 +713,10 @@ function App() {
   }
   const rows = data.rows.filter(
     (r) =>
+      (!queueLang || r.lang === queueLang) &&
       (status === "All states" || r.state === status) &&
       (reason === "All reasons" || r.reason === reason) &&
-      [r.brand, r.awb, r.lang]
+      [r.brand, r.awb, r.lang, englishNames[r.lang], languages[r.lang]]
         .join(" ")
         .toLowerCase()
         .includes(search.toLowerCase()),
@@ -782,6 +836,22 @@ function App() {
                 <aside>
                   <h3>
                     Shipment queue <em>{rows.length}</em>
+                    <select
+                      className="queueLang"
+                      aria-label="Filter language"
+                      value={queueLang}
+                      onChange={(e) => {
+                        setQueueLang(e.target.value);
+                        go(0);
+                      }}
+                    >
+                      <option value="">All languages</option>
+                      {Object.entries(englishNames).map(([code, label]) => (
+                        <option key={code} value={code}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
                   </h3>
                   <div className="search">
                     <Search size={17} />
@@ -846,7 +916,8 @@ function App() {
                         <span>
                           {r.awb}
                           <small>
-                            {r.brand} · {reasons[r.reason]}
+                            {r.brand} · {reasons[r.reason]} ·{" "}
+                            {englishNames[r.lang]}
                           </small>
                         </span>
                         <em className={r.state}>{r.state}</em>
@@ -874,7 +945,7 @@ function App() {
                     <div className="conversation">
                       <h3>
                         <UserRound size={18} />
-                        {c.brand} <small>{c.lang.toUpperCase()}</small>
+                        {c.brand} <small>{englishNames[c.lang]}</small>
                         {!judge &&
                           (data.user.role === "admin" ||
                             ["Waiting", "Human"].includes(c.state)) &&

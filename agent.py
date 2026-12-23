@@ -144,7 +144,7 @@ def address(raw, d):
 def turn(c, raw, serviceable, now=None):
     now = now or today()
     s = raw.strip().lower()
-    c["lang"] = language(s, c["lang"])
+    c["lang"] = c.get("reply_language") or language(s, c["lang"])
     has = lambda p: re.search(p, s)
 
     def reply(key):
@@ -190,7 +190,7 @@ def turn(c, raw, serviceable, now=None):
             and "rto" in policy(c).get("allowed_actions", examples)
         ):
             c["pending"] = {"action": "rto"}
-            return say(c, "rto") + " " + say(c, "confirm")
+            return confirmation(c)
         c.pop("pending", None)
         c["draft"] = {}
         return reply("redirect")
@@ -303,7 +303,6 @@ def turn(c, raw, serviceable, now=None):
         return reply("ops")
     if d.get("action") != a:
         d = c["draft"] = {"action": a}
-    detail = ""
     if a == "address_update":
         address(raw, d)
         pin = d.get("pincode", "")
@@ -313,7 +312,7 @@ def turn(c, raw, serviceable, now=None):
             return reply("pin")
         if not all(d.get(k) for k in ["line1", "landmark", "pincode"]):
             return reply("ADDRESS_ISSUE")
-        detail = ", ".join(d[k] for k in ["line1", "landmark", "pincode"])
+
     if a == "reattempt":
         if slot:
             d["slot"] = slot
@@ -330,8 +329,18 @@ def turn(c, raw, serviceable, now=None):
             return reply("slot")
         if "slot" not in d:
             return reply("slot")
-        detail = d["date"] + " · " + say(c, d["slot"])
     c["pending"] = d.copy()
+    return confirmation(c)
+
+
+def confirmation(c):
+    d = c["pending"]
+    a = d["action"]
+    detail = ""
+    if a == "reattempt":
+        detail = d["date"] + " · " + say(c, d["slot"])
+    elif a == "address_update":
+        detail = ", ".join(d[k] for k in ["line1", "landmark", "pincode"])
     return say(c, a).format(detail) + " " + say(c, "confirm")
 
 

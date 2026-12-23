@@ -650,3 +650,24 @@ td:first-child {
 @media (max-width: 1000px) {
   .panes .timeline {height: 420px;}
 }
+
+.languageBar {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:10px 16px;
+  background:#eff8f5;
+  color:#114e49;
+  font-size:13px;
+  font-weight:600;
+}
+.languageBar select, .queueLang {
+  background:white;
+  color:#085c53;
+  padding:7px;
+  font-size:13px;
+  cursor:pointer;
+}
+.queueLang {margin-left:auto; min-width:0; max-width:42%;}
+.panes aside:has(.queueLang) h3 {flex-wrap:wrap; gap:5px;}
