@@ -15,11 +15,16 @@ flowchart TD
   A -->|"Confirmed change or STOP"| W["Rate-limited TMS client"]
   W -->|"Stable idempotency key"| T
   W -->|"Acceptance or uncertain result"| A
-  O["Operations and Admin"] <-->|"Timeline and takeover"| A
+  O["Staff Operations and Admin"] <-->|"Timeline and takeover"| A
   O --> S["Role and session checks"]
-  J["Judge lab"] --> S
+  J["Staff Judge"] --> S
   S --> U[("SQLite account database")]
   J --> R["Isolated replay with simulated writes"]
+  P["One-click evaluator access"] --> B["Browser workspace"]
+  B -->|"Judge"| R
+  B -->|"Read-only Admin summary"| D
+  B -->|"Operations on assigned cases"| A
+  W -->|"Evaluator Operations writes"| X["Separate reviewer sandbox"]
 ```
 
 The desk polls the API for updates. FastAPI polls open NDRs in pages of 50 and waits three minutes between sweeps. The evaluation hook can start a conversation directly with a different tenant key. The chat URL contains a random capability in its fragment. Anyone with that link can act as the customer. Share it privately.
@@ -56,9 +61,9 @@ The first three tables use DATABASE_URL or local SQLite DB. PostgreSQL also stor
 The five-second scheduler transitions unanswered conversations to Human after one reminder and another interval. On that transition a desk-only eligibility check compares the selected AWB and tenant, consent and destination. Customer mode additionally matches a digest of the normalized customer number. Judge and external evaluation sessions cannot initiate a phone call. Under the conversation lock the worker reloads the case and checks suppression before persisting a reservation. Only then does it issue one Twilio POST with a generic script. This favors missing a call over duplicating one after an ambiguous failure. A crash after reservation requires manual review. The status indicates API acceptance, not whether the person picked up. This pilot supports a single explicitly authorized destination and shipment at a time. A wider rollout needs a consent registry, calling hours, signed status callbacks and cross-case frequency caps.
 
 
-## Public walkthrough boundary
+## Optional fictional preview
 
-When PUBLIC_DEMO=true, /api/preview provides fictional shipments for the role links. The browser role selects a view only. The server issues a separate random HttpOnly cookie scoped to /api/preview. The cookie grants no staff role. The operations and admin examples share one browser workspace, while Judge replays fictional inputs independently. Each workspace holds eight synthetic cases in process memory, expires after 30 minutes without requests and can be evicted at the 100-workspace limit. Reset, restart or eviction can discard examples. Use one worker.
+The deployed one-click evaluator path uses REVIEW_TMS_KEY and works with PUBLIC_DEMO=false. When PUBLIC_DEMO=true, /api/preview provides fictional shipments for the role links. The browser role selects a view only. The server issues a separate random HttpOnly cookie scoped to /api/preview. The cookie grants no staff role. The operations and admin examples share one browser workspace, while Judge replays fictional inputs independently. Each workspace holds eight synthetic cases in process memory, expires after 30 minutes without requests and can be evicted at the 100-workspace limit. Reset, restart or eviction can discard examples. Use one worker.
 
 The preview uses local language rules, simulated PIN checks and simulated outcomes. The staff desk and evaluation hooks retain the existing database and TMS integration. Never enter real addresses in the walkthrough. Disable PUBLIC_DEMO outside the review period if public access is unnecessary.
 

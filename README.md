@@ -4,7 +4,7 @@
 
 A FastAPI service polls the Dellivery v1.1 sandbox, opens a multilingual web conversation, verifies customer changes and writes them back to the TMS. React provides the chat, recovery queue, administration overview and isolated Judge lab. Python 3.12 is recommended. The built UI is included.
 
-## Test logins and live access
+## Evaluators — start here
 
 [Open Relay](https://relay-ndr-rescue.onrender.com/) and choose **Continue as Operations**. Evaluator access needs no email or password. Use fictional details only.
 
@@ -15,6 +15,13 @@ A FastAPI service polls the Dellivery v1.1 sandbox, opens a multilingual web con
 | [Judge](https://relay-ndr-rescue.onrender.com/?review=judge) | Try Hindi, Tamil, English or Hinglish and inspect the simulated decision. This scenario lab never writes to the TMS. |
 
 The automated evaluator uses its own sandbox key and the two exact POST endpoints below. Staff sign-in remains separate. Evaluator workspaces expire after two hours. Keep cookies enabled and open Customer chat in the same browser.
+
+### Quick test in one browser
+
+1. Open Operations and pick a waiting **Unreachable** shipment. Open **Customer chat** and request a valid slot, for example “कल सुबह” if tomorrow is an eligible delivery day.
+2. Check the proposed date and slot before replying “हाँ”. Look for the accepted reattempt in Activity. A confirmed reattempt can increase Resolved while Rescue rate stays unchanged.
+3. In this evaluator workspace, record **Delivered** or **Returned** to test final reporting. This is a one-time sandbox annotation. Open Admin in the same browser to see the updated numbers.
+4. Open Judge for repeatable scenarios such as STOP or an invalid PIN. No staff login is required.
 
 ### Enable evaluator access
 
@@ -28,17 +35,9 @@ Run `python setup_review.py` once on the operator's machine. It creates and chec
 4. Verify a resolved sandbox AWB with the Resolved filter after restarting. Previously stored cases remain even when the feed returns only open shipments. Switching to an empty database starts a new history. No existing SQLite files are imported automatically.
 5. Accounts and sessions still use AUTH_DB. On an ephemeral host restore accounts from RELAY_ACCOUNTS_B64 at boot. Users may need to sign in again.
 
-## Private staff accounts
+## Staff test logins
 
-Open the app root in an incognito window and select the role matching the account. The following are recommended **test identities to provision** with the three create commands below. No accounts are preloaded. Use a unique 15+ character password for each, keep staff credentials private and use the evaluator links above for judging.
-
-| Role | Suggested test email | What to verify |
-|---|---|---|
-| Judge | judge@example.org | Try fictional conversations, confirmation and STOP. Replay never writes to the TMS. |
-| Operations | ops@example.org | Open a sandbox shipment, take over, reply and release it. |
-| Admin | admin@example.org | Inspect metrics and sync, open the desk and review uncertain writes. Keep admin access with the operator. |
-
-Use separate browser profiles or sign out between roles. Customer links and the automated evaluator require no staff login. [Role guide](docs/LOGIN.md)
+The **Staff sign in** form is for provisioned accounts. Evaluators can use the three links above without any credentials. For a private installation, follow the [role and account guide](docs/LOGIN.md). Never publish a staff password, database URL or account export.
 
 ## Configuration and feature status
 
@@ -56,13 +55,24 @@ Use separate browser profiles or sign out between roles. Customer links and the 
 
 ## AI usage log
 
-AI assistance also covered the PostgreSQL storage adapter, evaluator access, deployment documentation and restart tests.
+AI assistance also covered the evaluator walkthrough, dashboard definitions, the PostgreSQL storage adapter, evaluator access, deployment documentation and restart tests.
 
 | Work | AI assistance | Validation and limits |
 |---|---|---|
 | Implementation | ChatGPT/Codex assisted with Python orchestration, TMS adapter, role-specific React UI and documentation. | Regression tests, browser role flows and sandbox reads after writes. Review generated changes before release. |
 | Runtime | Optional Gemini classifies uncertain allowlisted keywords. Local language rules and trigram matching handle other turns. | The model cannot directly invoke the TMS. Responses use local templates and changes require confirmation except STOP. |
 | Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 66 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+
+## Reading the dashboard
+
+| Metric | What it measures |
+|---|---|
+| Contacted | Cases with a conversation message, usually the agent’s opening prompt. This does not establish that a customer read or replied to it. |
+| Resolved | Cases with an accepted update and a recorded resolution time. A confirmed return can also resolve a case. |
+| Rescue rate | Cases marked delivered divided by all NDRs in the current workspace. A scheduled retry alone contributes zero deliveries. |
+| Median resolution | Median time from case creation to resolution among resolved cases. |
+
+The staff queue covers the main tenant. Evaluator views cover only assigned cases. Queue filters narrow the list while the metric cards summarize the workspace. Staff should mark a delivery or return only after courier verification. Evaluator results stay separate.
 
 ## Dashboard checks
 
