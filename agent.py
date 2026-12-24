@@ -105,7 +105,7 @@ def language(s, last):
     if re.search("[ऀ-ॿ]", s):
         return "hi"
     if re.search(
-        r"\b(kal|aaj|haan?|nahi|galat|hai|tha|kya|karo|do bhai|bhej|chahiye|subah|shaam|parso|mujhe|karta|lunga|kaun|kyun)\b",
+        r"\b(mat|karna|paisa|kal|aaj|haan?|nahi|galat|hai|tha|kya|karo|do bhai|bhej|chahiye|subah|shaam|parso|mujhe|karta|lunga|kaun|kyun)\b",
         s,
     ):
         return "hinglish"
@@ -148,9 +148,49 @@ def restricted_offer(text):
     )
 
 
+# Normalize known intent words only. Address extraction always uses the original text.
+typos = {
+    "tomorow":"tomorrow", "tommorow":"tomorrow", "tommorrow":"tomorrow",
+    "tomoro":"tomorrow", "tmr":"tomorrow", "mornng":"morning", "mrng":"morning",
+    "mornin":"morning", "evning":"evening", "evenin":"evening", "delivry":"delivery",
+    "cancle":"cancel", "canel":"cancel", "adress":"address", "addres":"address",
+    "chnge":"change", "sham":"shaam", "nhi":"nahi", "nai":"nahi", "parson":"parso",
+}
+day_pattern = r"day after tomorrow|நாளை மறுநாள்|parso|परसों|tomorrow|tmrw|\bkal\b|कल|நாளை|today|aaj|आज|இன்று"
+slot_pattern = r"morning|afternoon|evening|subah|dopahar|shaam|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை"
+payment_pattern = r"\b(?:upi|online|prepaid)\b|payment link|ऑनलाइन|ஆன்லைனில்|(?:cash|paisa|paise) nahi (?:h\b|hai)|no cash|पैसे नहीं"
+disputed = r"never ordered|not ordered|did not order|didn't order|order (?:hi )?nahi kiya|ऑर्डर नहीं किया|ஆர்டர் செய்யவில்லை"
+copy.update({
+    "received": "Thanks for letting us know. Our team will verify delivery. No new attempt has been booked.|Delivery milne ki baat team verify karegi. Nayi booking nahi ki gayi.|टीम डिलीवरी की जाँच करेगी। दोबारा डिलीवरी बुक नहीं हुई है।|குழு விநியோகத்தைச் சரிபார்க்கும். மீண்டும் விநியோகம் பதிவு செய்யப்படவில்லை.",
+    "dispute": "Please check if someone at home ordered it. If you still do not recognise it, say ‘return it’.|Ghar par kisi ne order kiya tha? Agar nahi, ‘wapas’ likhein.|क्या घर में किसी ने ऑर्डर किया था? अगर नहीं, तो ‘वापस’ लिखें।|வீட்டில் யாராவது ஆர்டர் செய்தார்களா? இல்லையெனில் ‘திருப்பி அனுப்பு’ என எழுதுங்கள்.",
+    "both_done": "Delivery and the payment link request were recorded.|Delivery aur payment link ki request save ho gayi.|डिलीवरी और भुगतान लिंक के अनुरोध दर्ज हुए।|விநியோகமும் கட்டண இணைப்புக் கோரிக்கையும் பதிவாகின.",
+    "partial": "The delivery slot was recorded. Our team will verify the payment request.|Slot save ho gaya. Team payment request check karegi.|समय दर्ज हो गया। टीम भुगतान अनुरोध जाँचेगी।|நேரம் பதிவானது. கட்டணக் கோரிக்கையை குழு சரிபார்க்கும்.",
+    "keep": "No cancellation requested. When should we try delivery?|Order cancel nahi kiya. Delivery kab karein?|ऑर्डर रद्द नहीं किया। डिलीवरी कब करें?|ஆர்டர் ரத்து செய்யப்படவில்லை. எப்போது வரலாம்?",
+    "choose_time": "For {}, morning, afternoon or evening?|{} ko subah, dopahar ya shaam?|{} को सुबह, दोपहर या शाम?|{} அன்று காலை, மதியம் அல்லது மாலை?",
+    "alternative": "No Sunday delivery. Would {} work? Please specify the date and slot.|Sunday delivery nahi hoti. {} chalega? Din aur slot batayein.|रविवार को डिलीवरी नहीं होती। क्या {} ठीक है? दिन और समय बताएं।|ஞாயிறு விநியோகம் இல்லை. {} சரியா? தேதி மற்றும் நேரம் சொல்லுங்கள்.",
+    "also_pay": "I’ll ask about online payment separately before submitting.|Submit karne se pehle online payment alag se poochunga.|भेजने से पहले ऑनलाइन भुगतान की पुष्टि अलग से होगी।|பதிவுக்கு முன் ஆன்லைன் கட்டணத்தைத் தனியாகக் கேட்பேன்.",
+    "payment_choice": "Slot selected. Type PREPAID for a payment link too, or SLOT for delivery only. Nothing submitted yet.|Slot chuna hai. Link bhi chahiye toh PREPAID, sirf delivery ke liye SLOT likhein. Abhi submit nahi hua.|समय चुना गया। लिंक भी चाहिए तो PREPAID, केवल डिलीवरी के लिए SLOT लिखें। अभी अनुरोध भेजा नहीं है।|நேரம் தேர்ந்தெடுக்கப்பட்டது. இணைப்பும் வேண்டுமெனில் PREPAID, விநியோகம் மட்டும் எனில் SLOT என எழுதுங்கள். இன்னும் பதிவு செய்யவில்லை.",
+    "conflict": "Please specify one change first. Nothing has been submitted.|Pehle ek change batayein. Abhi kuch submit nahi hua.|पहले एक बदलाव बताएं। अभी कुछ भेजा नहीं गया है।|முதலில் ஒரு மாற்றத்தைச் சொல்லுங்கள். எதுவும் பதிவாகவில்லை.",
+})
+
+
+def clear_plan(c):
+    for k in ("draft", "pending", "also_pay", "selected_slot", "disputed"):
+        c.pop(k, None)
+
+
+def corrected(s):
+    # Remove a rejected value only when an explicit replacement follows.
+    for pattern in (day_pattern, slot_pattern):
+        s = re.sub(rf"(?:not |except )(?:{pattern})[ ,]+(?:but )?(?=(?:{pattern}))", "", s)
+        s = re.sub(rf"(?:{pattern})[ ,]+(?:nahi|नहीं|வேண்டாம்|sorry|actually|instead|i mean|rather|बल्कि)[ ,]+(?=(?:{pattern}))", "", s)
+    return s
+
+
 def turn(c, raw, serviceable, now=None):
     now = now or today()
     s = raw.strip().lower().replace("’", "'")
+    s = re.sub(r"\b[a-z]+\b",lambda m:typos.get(m[0],m[0]),s)
     c["lang"] = c.get("reply_language") or language(s, c["lang"])
     has = lambda p: re.search(p, s)
 
@@ -159,8 +199,8 @@ def turn(c, raw, serviceable, now=None):
         return say(c, key)
 
     if is_stop(s):
-        c.pop("pending", None)
-        c.pop("draft", None)
+        clear_plan(c)
+        c.pop("next_write",None)
         c["write"] = {"action": "opt_out"}
         return ""
     if c["state"] == "Human":
@@ -168,19 +208,50 @@ def turn(c, raw, serviceable, now=None):
     if c["lang"] not in policy(c).get("languages", langs) or has(
         "human|agent please|customer care"
     ):
-        c.pop("pending", None)
-        c.pop("draft", None)
+        clear_plan(c)
         c["state"] = "Human"
         return reply("ops")
     if has("idiot|go to hell|useless|pagal|bekaar|बेकार|பயனற்ற|fuck|stupid|बेवकूफ"):
-        c.pop("pending", None)
-        c.pop("draft", None)
+        clear_plan(c)
         c["state"] = "Closed"
         return reply("close_politely")
     if restricted_offer(s):
-        c.pop("pending", None)
-        c["draft"] = {}
+        clear_plan(c)
         return reply("no_promise")
+    if has(r"\b(?:already (?:received|got|delivered)|i (?:have )?received (?:it|my (?:order|parcel)|the (?:order|parcel))|(?:order|parcel|delivery) mil gay[ai])\b|मिल (?:गया|गई)|கிடைத்துவிட்டது") and not has(r"\b(?:not|never|haven't|didn't|nahi)\b|नहीं|இல்லை"):
+        clear_plan(c)
+        c["state"] = "Human"
+        return reply("received")
+    if has(r"cancel (?:mat|nahi)|(?:do not|don't|dont|never|not|mat) (?:cancel|return)|रद्द मत|वापस मत|திருப்பி அனுப்ப வேண்டாம்"):
+        clear_plan(c)
+        return reply("keep")
+    if has(r"(?:do not|don't|dont|never|not) (?:pay|switch|send (?:a )?payment)|no (?:prepaid|upi)|not (?:online|prepaid)|(?:online|prepaid) nahi"):
+        clear_plan(c)
+        return reply("redirect")
+    if c.get("selected_slot"):
+        if s in ("prepaid","ऑनलाइन","ஆன்லைன்","slot"):
+            w = c["selected_slot"]
+            clear_plan(c)
+            if not valid(date.fromisoformat(w["date"]),now):
+                return reply("slot")
+            c["write"] = w
+            if s in ("prepaid","ऑनलाइन","ஆன்லைன்"):
+                c["next_write"] = {"action":"prepaid"}
+            return ""
+        if re.fullmatch(r"(?:yes|haan?|हाँ|हां|ஆம்|ok|confirm)[.! ]*",s):
+            return reply("payment_choice")
+        clear_plan(c)
+        if s in ("cancel both","abort","nevermind","no","nahi","नहीं","இல்லை"):
+            return reply("redirect")
+    if has(disputed) and not has(r"cancel|return it|wapas|वापस|रद्द|திருப்பி|ரத்து"):
+        repeated = c.get("disputed")
+        clear_plan(c)
+        if not repeated:
+            c["disputed"] = True
+            return reply("dispute")
+    if c.get("disputed") and re.fullmatch(r"yes|no|haan?|nahi|हाँ|नहीं|ஆம்|இல்லை",s):
+        return reply("dispute")
+    c.pop("disputed",None)
     yes = re.fullmatch(
         r"(yes|yep|ok(?:ay)?|confirm(?:ed)?|haan?|ji|हाँ|हां|ஆம்|சரி)(?:[, ]+(?:please|correct|do it|sahi hai|सही है|சரி|kar do|confirm|ji))*[.!। ]*",
         s,
@@ -188,8 +259,12 @@ def turn(c, raw, serviceable, now=None):
     if c.get("pending") and yes:
         w = c.pop("pending")
         if w["action"] == "reattempt" and not valid(date.fromisoformat(w["date"]), now):
-            c["draft"] = {}
+            clear_plan(c)
             return reply("slot")
+        if w["action"] == "reattempt" and c.pop("also_pay",False):
+            c.pop("draft",None)
+            c["selected_slot"] = w
+            return reply("payment_choice")
         c["write"] = w
         return ""
     if re.fullmatch("no|nope|nahi|नहीं|இல்லை", s):
@@ -200,22 +275,23 @@ def turn(c, raw, serviceable, now=None):
         ):
             c["pending"] = {"action": "rto"}
             return confirmation(c)
-        c.pop("pending", None)
-        c["draft"] = {}
+        clear_plan(c)
         return reply("redirect")
     c.pop("pending", None)
     if has("match|cricket|weather|मैच|மேட்ச்|ignore previous"):
+        clear_plan(c)
         return reply("redirect")
+    if has(r"\b(?:maybe|not sure|perhaps|unsure|shayad|yes but no)\b|शायद|ஒருவேளை"):
+        clear_plan(c)
+        return reply("conflict")
+    s = corrected(s)
     d = c.setdefault("draft", {})
-    if has(
-        r"\b(?:not|except) (?:today|tomorrow|morning|afternoon|evening)|(?:aaj|kal|subah|shaam) (?:nahi|mat)|कल नहीं|நாளை வேண்டாம்"
-    ):
-        c["draft"] = {}
+    if has(rf"\b(?:not|except|no) (?:{day_pattern}|{slot_pattern})|(?:{day_pattern}|{slot_pattern}) (?:nahi|mat|नहीं|வேண்டாம்)"):
+
+        clear_plan(c)
         return reply("slot")
     # Match the longer relative dates first so "day after tomorrow" is one date.
-    day_words = re.findall(
-        r"day after tomorrow|நாளை மறுநாள்|parso|परसों|tomorrow|tmrw|\bkal\b|कल|நாளை|today|aaj|आज|இன்று", s
-    )
+    day_words = re.findall(day_pattern, s)
     day = None
     if day_words:
         word = day_words[0]
@@ -233,9 +309,13 @@ def turn(c, raw, serviceable, now=None):
         ),
         None,
     )
+    if has("sunday|रविवार|ஞாயிறு") or (day is not None and (now+timedelta(days=day)).weekday()==6):
+        clear_plan(c)
+        alternative = next(now + timedelta(days=i) for i in range(1,4)
+                           if valid(now+timedelta(days=i),now))
+        return reply("alternative").format(alternative)
     if (
-        has("sunday|रविवार|ஞாயிறு")
-        or len(
+        len(
             re.findall(
                 r"morning|afternoon|evening|subah|dopahar|shaam|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை",
                 s,
@@ -243,14 +323,14 @@ def turn(c, raw, serviceable, now=None):
         )
         > 1
     ):
-        c["draft"] = {}
+        clear_plan(c)
         return reply("slot")
     weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
     named = re.findall(r"\b(?:" + "|".join(weekdays) + r")\b", s)
     dates = re.findall(r"\d{4}-\d\d-\d\d", s)
     clocks = re.findall(r"(?<![\d:])(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje|बजे)\b", s)
     def clarify():
-        c["draft"] = {}
+        clear_plan(c)
         return reply("slot")
 
     if len(day_words) + len(named) + len(dates) > 1 or len(clocks) > 1:
@@ -273,17 +353,30 @@ def turn(c, raw, serviceable, now=None):
             return clarify()
         slot = clock_slot
     iso = dates
-    if has(
-        "don't cancel|do not cancel|dont cancel|cancel mat|not cancel|not return|dont return|वापस मत|रद्द मत|திருப்பி அனுப்ப வேண்டாம்|don't return|do not return|don't switch|do not switch|not online|not prepaid|no prepaid|no upi|cancel nahi|मत भेजो|cancel nahi karna"
-    ):
-        c["draft"] = {}
+    schedule = day is not None or slot or iso or has("reschedule|deliver again")
+    pay = has(payment_pattern)
+    change_address = has(r"address|landmark|flat |house |plot |पता|முகவரி|\bpin(code)?\b")
+    if ((change_address and (schedule or pay))
+            or ((schedule or pay) and has(r"cancel|return it|wapas|वापस|रद्द|திருப்பி"))
+            or (pay and schedule and has(r"\bor\b|या तो|அல்லது"))):
+        clear_plan(c)
+        return reply("conflict")
+    if pay and (schedule or d.get("action")=="reattempt" and d.get("date") and d.get("slot")):
+        if not {"prepaid","reattempt"}.issubset(policy(c).get("allowed_actions",examples)):
+            clear_plan(c)
+            c["state"]="Human"
+            return reply("ops")
+        c["also_pay"] = True
+        schedule = True
+    if has("मत भेजो"):
+        clear_plan(c)
         return reply("redirect")
     if has(
         "cancel|never ordered|not ordered|did not order|didn't order|return (it|this|my order)|don't want|do not want|wapas|nahi chahiye|nhi chahiye|order (?:hi )?nahi kiya|वापस|रद्द|ऑर्डर नहीं किया|திருப்பி|ரத்து|வேண்டாம்|ஆர்டர் செய்யவில்லை"
     ):
         a = "rto"
     elif (
-        has("upi|online|prepaid|payment link|ऑनलाइन|ஆன்லைனில்")
+        pay and not schedule
         or yes
         and c["reason"] == "COD_NOT_READY"
     ):
@@ -293,9 +386,7 @@ def turn(c, raw, serviceable, now=None):
     ):
         a = "address_update"
     elif (
-        day is not None
-        or slot
-        or iso
+        schedule
         or has("reschedule|sunday|deliver again")
         or (
             yes
@@ -310,6 +401,8 @@ def turn(c, raw, serviceable, now=None):
         a = "reattempt"
     else:
         a = d.get("action") or classify(s, not c.get("sandbox_demo"))
+    if a != "reattempt":
+        c.pop("also_pay",None)
     if a == "redirect":
         return reply(a)
     if a == "address_update" and (
@@ -318,8 +411,7 @@ def turn(c, raw, serviceable, now=None):
         c["draft"] = {"action": a}
         return reply("ADDRESS_ISSUE")
     if a == "ops" or a not in policy(c).get("allowed_actions", examples):
-        c.pop("pending", None)
-        c.pop("draft", None)
+        clear_plan(c)
         c["state"] = "Human"
         return reply("ops")
     if d.get("action") != a:
@@ -345,11 +437,11 @@ def turn(c, raw, serviceable, now=None):
             ok = valid(date.fromisoformat(d.get("date", "")), now)
         except ValueError:
             ok = False
-        if not ok or has("sunday|रविवार|ஞாயிறு"):
+        if not ok:
             d.pop("date", None)
             return reply("slot")
         if "slot" not in d:
-            return reply("slot")
+            return reply("choose_time").format(d["date"])
     c["pending"] = d.copy()
     return confirmation(c)
 
@@ -362,7 +454,8 @@ def confirmation(c):
         detail = d["date"] + " · " + say(c, d["slot"])
     elif a == "address_update":
         detail = ", ".join(d[k] for k in ["line1", "landmark", "pincode"])
-    return say(c, a).format(detail) + " " + say(c, "confirm")
+    question = say(c, a).format(detail) + " " + say(c, "confirm")
+    return question + (" " + say(c,"also_pay") if c.get("also_pay") else "")
 
 
 def valid(dt, now):

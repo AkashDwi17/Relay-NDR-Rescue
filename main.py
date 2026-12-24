@@ -215,7 +215,7 @@ def commit(c):
         c["state"] = "Review"
         event(c, "Write unverified · retry with same key")
         if not stop:
-            add(c, agent.say(c, "ops"))
+            add(c, agent.say(c, "partial" if c.get("accepted_slot") else "ops"))
     else:
         db.execute("insert into receipts values(?,?) on conflict do nothing", (op, encrypt(w)))
         c["outcome"] = c.pop("write")
@@ -225,8 +225,19 @@ def commit(c):
             c,
             ("Sandbox" if c["key"] and not demo else "Simulator") + " accepted · " + a,
         )
+        if not stop and c.get("next_write"):
+            # Persist the accepted slot before attempting payment. A manual
+            # retry of the second request must never resubmit the first.
+            c["accepted_slot"] = c.pop("outcome")
+            c["write"] = c.pop("next_write")
+            c.pop("ended", None)
+            return commit(c)
         if not stop:
-            add(c, agent.say(c, "done"))
+            if c.get("accepted_slot"):
+                c["outcome"] = dict(c.pop("accepted_slot"), payment="prepaid")
+                add(c, agent.say(c,"both_done"))
+            else:
+                add(c, agent.say(c, "done"))
     if stop and not c.get("ack"):
         add(c, agent.say(c, "opt_out"))
         c["ack"] = True
@@ -282,11 +293,15 @@ def deliver(id, text, seen_messages=None):
             c["state"] = "Human"
             event(c, "PIN lookup unavailable")
             reply = agent.say(c, "ops")
+        if c.get("last") == "received" and reply:
+            event(c,"Customer reports receipt · verify with operations")
         if c.get("write"):
             commit(c)
         else:
             add(c, reply)
-            if c.get("pending"):
+            if c.get("selected_slot"):
+                event(c, "Awaiting payment choice · delivery not submitted")
+            elif c.get("pending"):
                 event(c, "Awaiting confirmation · " + c["pending"]["action"])
             save(c)
         return messages(c, n)
@@ -573,6 +588,9 @@ def replay(body: Replay, user=Depends(desk_auth.identity)):
             stop = c["write"]["action"] == "opt_out"
             c["state"] = "Opted out" if stop else "Resolved"
             event(c, "Simulated write · " + c["write"]["action"])
+            if c.pop("next_write",None):
+                c["write"]["payment"]="prepaid"
+                event(c,"Simulated write · prepaid")
             reply = agent.say(c, "opt_out") if stop else {
                 "en": "Simulation complete. No shipment was changed.",
                 "hi": "अभ्यास पूरा हुआ। असली डिलीवरी में कोई बदलाव नहीं हुआ।",
@@ -592,7 +610,7 @@ def replay(body: Replay, user=Depends(desk_auth.identity)):
         outcome=c.get("write"),
         decision=(c.get("write") or {}).get("action") or ("awaiting_confirmation" if c.get("pending") else c.get("last", "waiting")),
         language=c["lang"],
-        pending=None if c.get("write") else c.get("pending"),
+        pending=None if c.get("write") else (c.get("pending") or c.get("selected_slot")),
     )
 
 
@@ -722,6 +740,8 @@ def detail(id: str, user=Depends(desk_auth.identity)):
 def case_view(c):
     c["unclaimed"] = unclaimed(c)
     c["proposal"] = (c.get("pending") or {}).get("action") if c["state"] == "Waiting" else None
+    if c.get("selected_slot") and c["state"] == "Waiting":
+        c["proposal"] = "payment_choice"
     c.setdefault("final", None)
     return {
         k: c[k]
@@ -758,8 +778,7 @@ def manage(id: str, action: str, body: Text, user=Depends(desk_auth.identity)):
 def desk_action(c, action, body, allow_retry=False):
     if action == "take" and c["state"] == "Waiting":
         c["state"] = "Human"
-        c.pop("pending", None)
-        c.pop("draft", None)
+        agent.clear_plan(c)
         c["desk_owned"] = True
         event(c, "Desk took over")
     elif action == "release" and c["state"] == "Human":
@@ -911,6 +930,9 @@ def synthetic_turn(c, text):
         c["state"] = "Opted out" if stopped else "Resolved"
         c["ended"] = time.time()
         event(c, "Simulated write · " + c["outcome"]["action"])
+        if c.pop("next_write",None):
+            c["outcome"]["payment"]="prepaid"
+            event(c,"Simulated write · prepaid")
         reply = agent.say(c, "opt_out" if stopped else "done")
     elif c.get("pending"):
         event(c, "Awaiting confirmation · " + c["pending"]["action"])

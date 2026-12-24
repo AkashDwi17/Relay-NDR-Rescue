@@ -61,7 +61,7 @@ AI assistance also covered the evaluator walkthrough, dashboard definitions, the
 |---|---|---|
 | Implementation | ChatGPT/Codex assisted with Python orchestration, TMS adapter, role-specific React UI and documentation. | Regression tests, browser role flows and sandbox reads after writes. Review generated changes before release. |
 | Runtime | Optional Gemini classifies uncertain allowlisted keywords. Local language rules and trigram matching handle other turns. | The model cannot directly invoke the TMS. Responses use local templates and changes require confirmation except STOP. |
-| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 66 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+| Evaluation | AI assisted with conversation rules and test design, including duplicate confirmations, lost acknowledgements and role isolation. | 78 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
 
 ## Reading the dashboard
 
@@ -73,6 +73,22 @@ AI assistance also covered the evaluator walkthrough, dashboard definitions, the
 | Median resolution | Median time from case creation to resolution among resolved cases. |
 
 The staff queue covers the main tenant. Evaluator views cover only assigned cases. Queue filters narrow the list while the metric cards summarize the workspace. Staff should mark a delivery or return only after courier verification. Evaluator results stay separate.
+
+## Conversation checks
+
+Try these in Judge with fictional details or on an unused evaluator shipment. Dates use India time, from today through three days ahead, excluding Sundays. If an example lands on Sunday, use another eligible day.
+
+| Customer message | Expected behavior |
+|---|---|
+| Kal nahi parso aana | Keep the day after tomorrow and ask for a slot. |
+| Tomorrow morning, sorry evening | Confirm the evening slot. An unresolved choice such as “morning or evening” requires clarification. |
+| Cancel mat karna | Discard any pending cancellation. |
+| I already received my order | Clear any pending slot and ask Operations to verify delivery. |
+| I never ordered this | Ask the customer to check with their household. If they insist, ask for confirmation before requesting a return. |
+| tomorow mornng | Recognize these common typos and request confirmation. |
+| Tomorrow evening and pay online | Confirm the slot first. Reply PREPAID to submit both requests, SLOT for delivery only, or No to abandon both. A repeated Yes submits neither. |
+
+Combined delivery and payment requests use two sequential TMS writes with separate idempotency keys. If the slot succeeds but payment is uncertain, check Activity and retry the payment from staff Admin. A successful first request is not rolled back. Other conflicting combinations may ask for one change at a time. STOP overrides pending choices. Judge simulates these actions.
 
 ## Dashboard checks
 

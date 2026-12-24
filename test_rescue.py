@@ -80,6 +80,113 @@ class Tests(unittest.TestCase):
     def receipts(self):
         return sandbox.get("/receipts", headers={"X-API-Key": self.key}).json()
 
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_received_invalidates_slot(self, clock):
+        self.send("tomorrow evening")
+        self.send("I already received my order")
+        self.send("yes")
+        c=main.load(self.id)
+        self.assertEqual(c["state"],"Human")
+        self.assertNotIn("pending",c)
+        self.assertNotIn("draft",c)
+        self.assertFalse(self.receipts())
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_explicit_slot_correction(self, clock):
+        self.send("Tomorrow morning, sorry evening")
+        self.send("Yes")
+        self.assertEqual(self.receipts()[0]["body"],{"date":"2026-12-25","slot":"evening"})
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_replace_negated_day(self, clock):
+        self.send("Kal nahi parso aana")
+        self.assertEqual(main.load(self.id)["draft"]["date"],"2026-12-26")
+        self.send("subah")
+        self.send("haan")
+        self.assertEqual(self.receipts()[0]["body"],{"date":"2026-12-26","slot":"morning"})
+
+    def test_disputed_then_insists(self):
+        self.send("I never ordered this")
+        self.assertNotIn("pending",main.load(self.id))
+        self.send("I never ordered this")
+        self.assertEqual(main.load(self.id)["pending"]["action"],"rto")
+        self.assertFalse(self.receipts())
+        self.send("yes")
+        self.assertEqual(self.receipts()[0]["action"],"rto")
+
+    def test_cancel_negation(self):
+        self.send("cancle my order")
+        self.assertEqual(main.load(self.id)["pending"]["action"],"rto")
+        self.send("cancel mat karna")
+        self.assertEqual(main.load(self.id)["last"],"keep")
+        self.send("yes")
+        self.assertFalse(self.receipts())
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_two_actions_separate_consent(self, clock):
+        self.send("Tomorrow evening and pay online")
+        self.send("yes")
+        self.send("yes")
+        self.assertFalse(self.receipts())
+        self.send("PREPAID")
+        self.send("PREPAID")
+        self.assertEqual([r["action"] for r in self.receipts()],["reattempt","prepaid"])
+        self.assertEqual(main.load(self.id)["outcome"]["payment"],"prepaid")
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_payment_partial_retry(self, clock):
+        self.send("tomorrow morning and pay online")
+        self.send("yes")
+        with patch.object(tms.TMS,"write",side_effect=[None,tms.Failure(),None]) as send:
+            self.send("PREPAID")
+            c=main.load(self.id)
+            self.assertEqual(c["state"],"Review")
+            self.assertEqual(c["write"]["action"],"prepaid")
+            desk.post(f"/api/cases/{self.id}/retry",json={"text":"retry"}).raise_for_status()
+            self.assertEqual([call.args[1]["action"] for call in send.call_args_list],
+                             ["reattempt","prepaid","prepaid"])
+            self.assertEqual(send.call_args_list[1].args[2],send.call_args_list[2].args[2])
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_delivery_only_choice(self, clock):
+        for text in ["tomorow mornng and pay online","yes","SLOT"]:
+            self.send(text)
+        self.assertEqual([r["action"] for r in self.receipts()],["reattempt"])
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_stop_aborts_both(self, clock):
+        for text in ["tomorrow evening and pay online","yes","STOP","PREPAID"]:
+            self.send(text)
+        self.assertEqual([r["action"] for r in self.receipts()],["opt-out"])
+
+    def test_spelling_variants(self):
+        for text,key,value in [
+            ("tomorow mornng","slot","morning"),("delivry tommorow","date","2026-12-25"),
+            ("kal sham ko ana","slot","evening"),("paisa nhi h","action","prepaid"),
+            ("adress chnge","action","address_update"),("cancle my order","action","rto"),
+            ("कल शाम 5 बजे आना","slot","evening"),("நாளை காலை வாருங்கள்","slot","morning"),
+            ("Cash nahi hai, online kar sakta hu?","action","prepaid")]:
+            with self.subTest(text=text):
+                c=dict(brand="Wakefit",lang="en",state="Waiting",reason="CUSTOMER_NOT_REACHABLE")
+                agent.turn(c,text,lambda p:True,date(2026,12,24))
+                self.assertEqual(c["draft"][key],value)
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_context_switch_before_confirmation(self, clock):
+        self.send("tomorrow morning")
+        self.send("Haan but address change karna hai")
+        self.assertEqual(main.load(self.id)["draft"]["action"],"address_update")
+        self.send("yes")
+        self.assertFalse(self.receipts())
+
+    @patch("agent.today", return_value=date(2026,12,24))
+    def test_sunday_alternative_and_ambiguity(self, clock):
+        self.assertIn("2026-12-25",self.send("Sunday ko aana")[0]["text"])
+        self.send("tomorrow morning")
+        self.send("maybe yes")
+        self.send("yes")
+        self.assertFalse(self.receipts())
+
     def test_closed_case_survives_poll_and_cache_reload(self):
         row = dict(mock_tms.rows[0], ndr_id="retained", awb="retained")
         other = dict(row, ndr_id="open", awb="open")
