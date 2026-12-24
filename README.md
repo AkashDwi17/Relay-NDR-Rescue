@@ -18,7 +18,7 @@ The automated evaluator uses its own sandbox key and the two exact POST endpoint
 
 ### Enable evaluator access
 
-Run `python setup_review.py` once on the operator's machine. It creates and checks a separate sandbox, or reuses the local review.key. On Windows run `(Get-Content -Raw .\review.key).Trim() | Set-Clipboard` and privately paste into REVIEW_TMS_KEY in Render. Keep PUBLIC_DEMO=false. Never commit keys or replace TMS_API_KEY. Use a different tenant for automated tests. After deployment run `python setup_review.py verify` to check anonymous access on the linked host. Each new browser gets up to four unused shipments. The check allocates a workspace without confirming an action. Remove REVIEW_TMS_KEY to turn this feature off.
+Run `python setup_review.py` once on the operator's machine. It creates and checks a separate sandbox, or reuses the local review.key. On Windows run `(Get-Content -Raw .\review.key).Trim() | Set-Clipboard` and privately paste into REVIEW_TMS_KEY in Render. Keep PUBLIC_DEMO=false. Never commit keys or replace TMS_API_KEY. Use a different tenant for automated tests. After deployment run `python setup_review.py verify` to check anonymous access on the linked host. Each new browser gets up to 20 unused shipments. Choose Load more shipments for another 15 at a time, up to 50. On a resolved recovery, use Delivered or Returned to record a final workspace result. This changes evaluator metrics only and sends no additional TMS request. The check allocates a workspace without confirming an action. Remove REVIEW_TMS_KEY to turn this feature off.
 
 ## Persistent case storage
 
@@ -62,7 +62,7 @@ AI assistance also covered the PostgreSQL storage adapter, evaluator access, dep
 |---|---|---|
 | Implementation | ChatGPT/Codex assisted with Python orchestration, TMS adapter, role-specific React UI and documentation. | Regression tests, browser role flows and sandbox reads after writes. Review generated changes before release. |
 | Runtime | Optional Gemini classifies uncertain allowlisted keywords. Local language rules and trigram matching handle other turns. | The model cannot directly invoke the TMS. Responses use local templates and changes require confirmation except STOP. |
-| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 64 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
+| Evaluation | AI assisted with test design, including duplicate confirmations, lost acknowledgements and role isolation. | 66 unit tests and 300/300 public sample outcomes offline. Gemini is disabled for scoring. No claim of hidden-test performance. |
 
 ## Dashboard checks
 

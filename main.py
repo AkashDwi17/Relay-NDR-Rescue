@@ -790,7 +790,8 @@ def desk_action(c, action, body, allow_retry=False):
         and c["outcome"]["action"] != "rto"
     ):
         c["final"] = action
-        event(c, "Desk verified courier result · " + action)
+        event(c, ("Evaluator recorded sandbox result · " if c.get("review_owner")
+                  else "Desk verified courier result · ") + action)
     else:
         raise HTTPException(409, "Action unavailable")
 
@@ -1054,7 +1055,9 @@ from cryptography.fernet import InvalidToken
 from collections import deque
 
 review_lock = threading.Lock()
-review_pool = deque()
+review_pool = {}
+review_initial = 20
+review_max = 50
 review_tenant = None
 review_starts = deque()
 review_ttl = 7200
@@ -1090,14 +1093,40 @@ def review_rows(owner):
     return [row for row in queue_snapshot() if row.get("review_owner") == owner] if owner else []
 
 
-def assign_review(request, response):
+def review_pages(client):
+    # The pilot often groups failure reasons. Sample across the 2,000-event
+    # pack, then fall back to normal pagination for smaller or depleted feeds.
+    pages = client.pages()
+    first = next(pages, [])
+    yield first
+    if len(first) == 50:
+        for number in (18, 27, 32, 38):
+            try:
+                data = client.request(f"/v1/ndr?status=open&page={number}&per_page=50")
+            except Failure:
+                break
+            rows = data.get("data", []) if isinstance(data,dict) else data
+            if not isinstance(rows,list) or not rows:
+                break
+            yield rows
+    if len(review_pool) < review_initial:
+        yield from pages
+
+
+def assign_review(request, response, expand=False):
     global review_tenant
     owner = review_owner(request)
     rows = review_rows(owner)
-    if rows:
+    if rows and not expand:
         return rows
+    if expand and not rows:
+        raise HTTPException(409,"Workspace expired. Reload Operations.")
     # Serialize only new allocations. A visitor cannot select an arbitrary AWB.
     with review_lock:
+        rows = review_rows(owner)
+        count = min(15, review_max-len(rows)) if expand else review_initial
+        if count <= 0:
+            return rows
         now = time.monotonic()
         while review_starts and review_starts[0] < now - 60:
             review_starts.popleft()
@@ -1109,8 +1138,8 @@ def assign_review(request, response):
         if tenant != review_tenant:
             review_pool.clear()
             review_tenant = tenant
-        if not review_pool:
-            for page in TMS(key).pages():
+        if len(review_pool)<count:
+            for page in review_pages(TMS(key)):
                 candidates = {digest(tenant + r["ndr_id"]):r for r in page}
                 if not candidates:
                     continue
@@ -1120,27 +1149,44 @@ def assign_review(request, response):
                                       tuple(candidates)).fetchall()
                 for (event_id,) in used:
                     candidates.pop(event_id,None)
-                review_pool.extend(candidates.items())
-                if review_pool:
+                review_pool.update(candidates)
+                if len(review_pool)>=count and len({r["reason_code"] for r in review_pool.values()})>=5:
                     break
         if not review_pool:
             raise HTTPException(503,"No unused evaluator shipments. Please try Judge.")
-        raw = b"review:" + secrets.token_bytes(32)
-        owner = digest(key + raw.hex())
+        if not expand:
+            raw = b"review:" + secrets.token_bytes(32)
+            owner = digest(key + raw.hex())
+        # Choose underrepresented reasons first, even on an existing workspace.
+        counts = Counter(r["reason"] for r in rows)
+        groups = {}
+        for uid, row in review_pool.items():
+            groups.setdefault(row["reason_code"],deque()).append(uid)
         with lock:
             items = []
-            while review_pool and len(items)<4:
-                uid,row = review_pool.popleft()
-                c = new_case(row,key,"evaluation",tenant,uid)
+            while groups and len(items)<count:
+                reason = min(groups, key=lambda r:counts[r])
+                uid = groups[reason].popleft()
+                if not groups[reason]:
+                    del groups[reason]
+                counts[reason] += 1
+                c = new_case(review_pool[uid],key,"evaluation",tenant,uid)
                 c.update(review_owner=owner, alias=secrets.token_urlsafe(16),
                          sandbox_demo=True, voice_match=False)
-                blocked = db.execute("select 1 from blocked where contact=?", (c["contact"],)).fetchone()
-                open_case(c,blocked)
                 items.append(c)
+            marks = ",".join("?" for _ in items)
+            blocked = {r[0] for r in db.execute(
+                "select contact from blocked where contact in ("+marks+")",
+                tuple(c["contact"] for c in items))}
+            for c in items:
+                open_case(c,c["contact"] in blocked)
             save_many(items)
-        response.set_cookie("relay_review",cipher.encrypt(raw).decode(),path="/api/review",
-                           httponly=True,secure=os.getenv("COOKIE_SECURE")=="true",
-                           samesite="strict",max_age=review_ttl)
+            for c in items:
+                review_pool.pop(c["event"])
+        if not expand:
+            response.set_cookie("relay_review",cipher.encrypt(raw).decode(),path="/api/review",
+                                httponly=True,secure=os.getenv("COOKIE_SECURE")=="true",
+                                samesite="strict",max_age=review_ttl)
         return review_rows(owner)
 
 
@@ -1164,6 +1210,11 @@ def review_dashboard(role: str, request: Request, response: Response):
     return result
 
 
+@review.post("/operations/more")
+def review_more(request: Request, response: Response):
+    return {"total":len(assign_review(request,response,expand=True))}
+
+
 @review.post("/judge/replay")
 def review_judge(body: Replay):
     return replay(body,{"role":"judge"})
@@ -1177,7 +1228,7 @@ def review_detail(alias: str, request: Request):
 
 @review.post("/operations/cases/{alias}/{action}")
 def review_manage(alias: str, action: str, body: Text, request: Request):
-    if action not in ("take","release","reply"):
+    if action not in ("take","release","reply","delivered","returned"):
         raise HTTPException(403,"Read-only outcome")
     with lock:
         c = owned_case(request,alias)

@@ -1009,7 +1009,16 @@ function App() {
             <strong>{judge ? "Scenario lab · no writes" : reviewAdmin ? "Sandbox overview · read only" : "Official evaluator sandbox"}</strong>
             {["operations","admin","judge"].map(role=><a key={role} aria-current={role===reviewRole?"page":undefined} href={"/?review="+role}>{roles[role]}</a>)}
           </nav>}
-        {reviewing && !judge && <p>{reviewAdmin ?
+        {reviewing && !judge && !admin && data.rows.length < 50 &&
+            <button disabled={busy} onClick={async()=>{
+              loading(true); warn("");
+              try {
+                await api("more",{});
+                filter("All states"); choose("All reasons"); setQueueLang(""); find(""); go(0);
+                await refresh();
+              } catch(e){warn(e.message)} finally {loading(false)}
+            }}>{busy ? "Please wait…" : "Load more shipments"}</button>}
+          {reviewing && !judge && <p>{reviewAdmin ?
           "These metrics cover your evaluator shipments. Open Operations in this browser to try a recovery." :
           "Open Customer chat and request a delivery slot. Confirm after checking the date. Use fictional details only."}</p>}
         {preview && (
@@ -1304,12 +1313,12 @@ function App() {
                             </div>
                           ))}
                       </div>
-                      {c.final && <p>Verified · {c.final}</p>}
-                      {!reviewing && c.state === "Resolved" &&
+                      {c.final && <p>{reviewing ? "Sandbox result" : "Verified"} · {c.final}</p>}
+                      {c.state === "Resolved" &&
                         !c.final &&
                         c.outcome?.action !== "rto" && (
                           <div className="verify">
-                            <small>Record verified courier result</small>
+                            <small>{reviewing ? "Record sandbox result" : "Record verified courier result"}</small>
                             {["delivered", "returned"].map((v) => (
                               <button
                                 key={v}
@@ -1317,7 +1326,7 @@ function App() {
                                 onClick={() => {
                                   if (
                                     window.confirm(
-                                      "Verified " +
+                                      reviewing ? "Record " + v + " for this sandbox only? This result is final and will not update the courier." : "Verified " +
                                         v +
                                         " with courier? This records the final result.",
                                     )
@@ -1325,7 +1334,7 @@ function App() {
                                     action(v);
                                 }}
                               >
-                                {v}
+                                {v[0].toUpperCase() + v.slice(1)}
                               </button>
                             ))}
                           </div>
@@ -1337,8 +1346,7 @@ function App() {
             )}
             <p>
               {data.cost != null && <b>₹{data.cost} per verified rescue · </b>}
-              Rescue rate uses desk-verified deliveries divided by all NDRs. A
-              scheduled retry alone does not count.
+              {reviewing ? "Rescue rate uses deliveries marked Delivered in this workspace only. This does not update the courier." : "Rescue rate uses desk-verified deliveries divided by all NDRs. A scheduled retry alone does not count."}
             </p>
           </>
         )}

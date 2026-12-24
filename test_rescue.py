@@ -767,11 +767,13 @@ class ReviewerTests(unittest.TestCase):
         self.client = self.browser()
         fixtures = [dict(awb=f"AWB{i}",ndr_id=f"NDR{i}",brand="Wakefit",
                          reason_code="CUSTOMER_NOT_REACHABLE",
-                         customer={"preferred_language":"en"}) for i in range(12)]
+                         customer={"preferred_language":"en"}) for i in range(90)]
+        for i,row in enumerate(fixtures):
+            row["reason_code"]=["CUSTOMER_NOT_REACHABLE","ADDRESS_ISSUE","COD_NOT_READY","CUSTOMER_REFUSED","FUTURE_DELIVERY_REQUESTED"][i%5]
         for change in (patch.dict(os.environ,REVIEW_TMS_KEY=self.key,TMS_API_KEY="staff"),
                        patch.object(main,"demo",False),patch("tms.official",return_value=True),
                        patch("main.review_starts",main.deque()),
-                       patch("main.TMS.pages",side_effect=lambda: iter([fixtures]))):
+                       patch("main.review_pages",side_effect=lambda client: iter([fixtures]))):
             change.start()
             self.addCleanup(change.stop)
 
@@ -809,7 +811,7 @@ class ReviewerTests(unittest.TestCase):
         case=self.root+"operations/cases/"+alias
         for action in ["take","reply","release"]:
             self.client.post(case+"/"+action,json={"text":"Hello"}).raise_for_status()
-        for action in ["delivered","returned","retry"]:
+        for action in ["retry"]:
             self.assertEqual(self.client.post(case+"/"+action,json={"text":"x"}).status_code,403)
         self.client.post(self.root+"operations/chat/"+alias+"/language",json={"language":"ta"}).raise_for_status()
         self.assertEqual(self.client.get(case).json()["lang"],"ta")
@@ -823,3 +825,34 @@ class ReviewerTests(unittest.TestCase):
                 reason="CUSTOMER_NOT_REACHABLE",turns=["STOP"]))
             self.assertEqual(result.json()["state"],"Opted out")
             write.assert_not_called()
+
+    def test_more_shipments(self):
+        url=self.root+"operations/"
+        initial=self.client.get(url+"cases").json()["rows"]
+        self.assertEqual(len(initial),20)
+        self.assertEqual(len(set(r["reason"] for r in initial)),5)
+        for expected in (35,50,50):
+            self.assertEqual(self.client.post(url+"more").json()["total"],expected)
+        rows=self.client.get(self.root+"admin/cases").json()["rows"]
+        self.assertEqual(len(set(r["awb"] for r in rows)),50)
+        self.assertEqual(rows[:20],initial)
+        self.assertEqual(self.visitor_without_cookie_status(),409)
+
+    def visitor_without_cookie_status(self):
+        return self.browser().post(self.root+"operations/more").status_code
+
+    def test_reviewer_disposition(self):
+        url=self.root+"operations/"
+        rows=self.client.get(url+"cases").json()["rows"]
+        with patch("main.TMS.write") as write:
+            for row,action in zip(rows,["delivered","returned"]):
+                path=url+"cases/"+row["id"]+"/"
+                self.assertEqual(self.client.post(path+action,json={"text":"ok"}).status_code,409)
+                for text in ["pay online","yes"]:
+                    self.client.post(url+"chat/"+row["id"],json={"text":text}).raise_for_status()
+                self.client.post(path+action,json={"text":"ok"}).raise_for_status()
+                self.assertEqual(self.client.post(path+"returned",json={"text":"ok"}).status_code,409)
+            self.assertEqual(write.call_count,2)
+        main._queue=None
+        data=self.client.get(self.root+"admin/cases").json()
+        self.assertEqual((data["delivered"],data["returned"],data["resolved"]),(1,1,2))
